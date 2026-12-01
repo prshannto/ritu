@@ -52,7 +52,7 @@ images = [
 ]
 
 manifest = {
-    "title": existing.get("title") or "Every Pixel Is You",
+    "title": existing.get("title") or "I Love You Ritu",
     "subtitle": existing.get("subtitle") or "Made with code & a whole lot of love",
     "intervalMs": existing.get("intervalMs") if isinstance(existing.get("intervalMs"), int) else 4000,
     "images": images,

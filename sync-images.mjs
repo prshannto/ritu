@@ -71,7 +71,7 @@ function main() {
   });
 
   const manifest = {
-    title: existing?.title || 'Every Pixel Is You',
+    title: existing?.title || 'I Love You Ritu',
     subtitle: existing?.subtitle || 'Made with code & a whole lot of love',
     intervalMs: Number.isFinite(existing?.intervalMs) ? existing.intervalMs : 4000,
     images,
