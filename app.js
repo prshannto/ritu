@@ -7,13 +7,12 @@
   const TRAIL_CHARS = ['♡', '✦', '*', '·'];
 
   const DEFAULT_LOVE_NOTES = [
-    'I love you so much',
-    'I will love you for the rest of my life, and into the next life as well',
-    'You are the most precious thing in my life, and I never want to lose you',
+    'I love you so much — I will love you for the rest of my life, and into the next life too',
+    'You are the most precious thing in my life, and I never ever want to lose you',
     'I am incomplete without you — me and you, us, we complete each other',
     "I don't ever want to hurt you, not even in my thoughts can I imagine it",
-    'You are the most gorgeous and beautiful woman I have ever seen',
-    'Seeing you just glitters my eyes, like I am seeing something divine',
+    'You are the most gorgeous woman I ever saw — seeing you glitters my eyes like something divine',
+    "Nothing can measure my love for you… I love you that much, I can't live without you, baby you are my life",
   ];
 
   const RIGHT_EYE_IDX = [33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246];
