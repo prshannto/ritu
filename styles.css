@@ -23,8 +23,10 @@ body {
   color: var(--text);
   font-family: var(--font-sans);
   overflow: hidden;
+  touch-action: none;
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
   user-select: none;
 }
 
@@ -34,6 +36,7 @@ body {
   height: 100dvh;
   background: var(--bg);
   overflow: hidden;
+  touch-action: none;
 }
 
 #ascii-canvas {
@@ -48,38 +51,30 @@ body {
   display: none !important;
 }
 
-/* Top Story Progress Bar (Instagram / WhatsApp Stories style) */
-.story-bars {
+/* Subtle bottom hold-to-pause whisper */
+.hold-hint {
   position: fixed;
-  top: calc(10px + env(safe-area-inset-top));
-  left: clamp(10px, 3vw, 24px);
-  right: clamp(10px, 3vw, 24px);
+  left: 50%;
+  bottom: calc(12px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
   z-index: 20;
-  display: flex;
-  align-items: center;
-  gap: 4px;
+  width: max-content;
+  max-width: 90vw;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.65);
+  font-size: clamp(0.68rem, 2.5vw, 0.76rem);
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: lowercase;
+  color: rgba(255, 232, 240, 0.56);
+  text-align: center;
   pointer-events: none;
+  transition: color 0.25s ease, opacity 0.25s ease;
 }
 
-.story-segment {
-  flex: 1;
-  height: 2.5px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.22);
-  overflow: hidden;
-}
-
-.story-segment-fill {
-  height: 100%;
-  width: 0%;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.94);
-  box-shadow: 0 0 8px rgba(255, 92, 138, 0.45);
-  transition: background-color 0.2s ease;
-}
-
-.story-bars.paused .story-segment.active .story-segment-fill {
-  background: #ff7ca8;
+.hold-hint.paused {
+  color: rgba(255, 124, 168, 0.9);
 }
 
 /* Drag & Drop Overlay */

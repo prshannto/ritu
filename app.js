@@ -1,3 +1,5 @@
+import { LOVE_NOTES } from './notes.js';
+
 (() => {
   'use strict';
 
@@ -6,22 +8,13 @@
   const AMBIENT_CHARS = ['·', '✦', '+', '♡', '.'];
   const TRAIL_CHARS = ['♡', '✦', '*', '·'];
 
-  const DEFAULT_LOVE_NOTES = [
-    'I love you so much — I will love you for the rest of my life, and into the next life too',
-    'You are the most precious thing in my life, and I never ever want to lose you',
-    'I am incomplete without you — me and you, us, we complete each other',
-    "I don't ever want to hurt you, not even in my thoughts can I imagine it",
-    'You are the most gorgeous woman I ever saw — seeing you glitters my eyes like something divine',
-    "Nothing can measure my love for you… I love you that much, I can't live without you, baby you are my life",
-  ];
-
   const RIGHT_EYE_IDX = [33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246];
   const LEFT_EYE_IDX = [362, 382, 381, 380, 374, 373, 390, 249, 263, 466, 388, 387, 386, 385, 384, 398];
 
   // DOM References
   const canvas = document.getElementById('ascii-canvas');
   const ctx = canvas.getContext('2d', { alpha: false });
-  const storyBarsEl = document.getElementById('story-bars');
+  const holdHintEl = document.getElementById('hold-hint');
   const fileInput = document.getElementById('file-input');
   const dropOverlay = document.getElementById('drop-overlay');
   const noticeModal = document.getElementById('notice-modal');
@@ -58,10 +51,8 @@
     introDurationMs: 1550,
 
     slides: [], // { order, src, img, loaded, gridBuffer, face, faceAnalyzed }
-    loveNotes: DEFAULT_LOVE_NOTES,
+    loveNotes: LOVE_NOTES,
     noteBuffers: new Map(), // noteIndex -> { r, g, b, lum }
-    storyFills: [],
-    storySegments: [],
 
     stepIndex: 0, // Even = photo, Odd = note (when slides.length > 1)
     isMorphing: false,
@@ -190,7 +181,7 @@
   function getImageGridRect(img) {
     const { vw, vh, cellW, cellH, originX, originY } = state;
     const topPad = Math.max(14, vh * 0.035);
-    const bottomPad = Math.max(14, vh * 0.035);
+    const bottomPad = Math.max(44, vh * 0.065);
     const sidePad = Math.max(10, vw * 0.025);
 
     const safeW = Math.max(120, vw - sidePad * 2);
@@ -429,7 +420,7 @@
   }
 
   function getNoteBuffer(noteIdx) {
-    const notes = state.loveNotes.length > 0 ? state.loveNotes : DEFAULT_LOVE_NOTES;
+    const notes = state.loveNotes.length > 0 ? state.loveNotes : LOVE_NOTES;
     const key = noteIdx % notes.length;
     if (!state.noteBuffers.has(key)) {
       state.noteBuffers.set(key, renderNoteToGrid(notes[key]));
@@ -639,54 +630,11 @@
     }));
   }
 
-  function rebuildStoryBars() {
-    if (!storyBarsEl) return;
-    const total = getTotalSteps();
-    storyBarsEl.innerHTML = '';
-    state.storyFills = [];
-    state.storySegments = [];
-
-    if (total <= 1) return;
-
-    for (let i = 0; i < total; i++) {
-      const seg = document.createElement('div');
-      seg.className = 'story-segment';
-      const fill = document.createElement('div');
-      fill.className = 'story-segment-fill';
-      seg.appendChild(fill);
-      storyBarsEl.appendChild(seg);
-      state.storySegments.push(seg);
-      state.storyFills.push(fill);
-    }
-    updateStoryBars();
-  }
-
-  function updateStoryBars() {
-    const total = state.storyFills.length;
-    if (total === 0) return;
-
+  function updateHoldHint() {
+    if (!holdHintEl) return;
     const paused = state.isHolding || state.isPaused;
-    storyBarsEl.classList.toggle('paused', paused);
-
-    for (let i = 0; i < total; i++) {
-      const seg = state.storySegments[i];
-      const fill = state.storyFills[i];
-      seg.classList.toggle('active', i === state.stepIndex);
-
-      if (i < state.stepIndex) {
-        fill.style.width = '100%';
-      } else if (i === state.stepIndex) {
-        if (state.isMorphing) {
-          fill.style.width = '0%';
-        } else {
-          const holdMs = isStepPhoto(i) ? state.intervalMs : state.noteDurationMs;
-          const pct = clamp((state.modeElapsedMs / holdMs) * 100, 0, 100);
-          fill.style.width = `${pct.toFixed(2)}%`;
-        }
-      } else {
-        fill.style.width = '0%';
-      }
-    }
+    holdHintEl.classList.toggle('paused', paused);
+    holdHintEl.textContent = paused ? 'Paused — take your time ♡' : 'Press & hold anywhere to pause';
   }
 
   function advanceSlideshow(timerDt, animDt) {
@@ -708,7 +656,6 @@
         state.fromBuffer = null;
         state.toBuffer = null;
       }
-      updateStoryBars();
       return;
     }
 
@@ -719,8 +666,6 @@
         stepTo(state.stepIndex + 1, 1);
       }
     }
-
-    updateStoryBars();
   }
 
   function renderParticles(dt, tSec) {
@@ -1105,7 +1050,6 @@
       state.slides.push(firstSlide);
       state.introActive = true;
       state.introElapsedMs = 0;
-      rebuildStoryBars();
     }
 
     const restTasks = entries.slice(1).map((entry, idx) =>
@@ -1120,7 +1064,6 @@
           const newSlideIdx = Math.max(0, state.slides.indexOf(activeSlide));
           state.stepIndex = newSlideIdx * 2;
         }
-        rebuildStoryBars();
       })
     );
 
@@ -1202,9 +1145,17 @@
     let swipeActive = false;
     let lastWheelSwipeAt = 0;
 
-    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    function isInteractiveOverlay(target) {
+      return Boolean(target && target.closest && target.closest('#notice-modal'));
+    }
 
-    canvas.addEventListener('pointerdown', (e) => {
+    window.addEventListener('contextmenu', (e) => {
+      if (!isInteractiveOverlay(e.target)) e.preventDefault();
+    });
+
+    window.addEventListener('pointerdown', (e) => {
+      if (isInteractiveOverlay(e.target)) return;
+
       state.pointerX = e.clientX;
       state.pointerY = e.clientY;
       state.pointerHasMoved = true;
@@ -1217,15 +1168,13 @@
         swipeStartAt = performance.now();
         swipeActive = true;
         state.isHolding = true;
-        try {
-          canvas.setPointerCapture(e.pointerId);
-        } catch {
-          // Ignore if unsupported
-        }
+        updateHoldHint();
       }
     });
 
-    canvas.addEventListener('pointermove', (e) => {
+    window.addEventListener('pointermove', (e) => {
+      if (isInteractiveOverlay(e.target) && !swipeActive) return;
+
       state.pointerX = e.clientX;
       state.pointerY = e.clientY;
       state.pointerHasMoved = true;
@@ -1253,6 +1202,7 @@
       swipePointerId = null;
       state.isHolding = false;
       state.swipeTargetX = 0;
+      updateHoldHint();
 
       if (e.pointerType !== 'mouse') {
         state.pointerActive = false;
@@ -1266,16 +1216,51 @@
       }
     }
 
-    canvas.addEventListener('pointerup', finishPointerSwipe);
-    canvas.addEventListener('pointercancel', (e) => {
+    window.addEventListener('pointerup', finishPointerSwipe);
+    window.addEventListener('pointercancel', (e) => {
       if (e.pointerId === swipePointerId) {
         swipeActive = false;
         swipePointerId = null;
         state.isHolding = false;
         state.swipeTargetX = 0;
         state.pointerActive = false;
+        updateHoldHint();
       }
     });
+
+    // Touch fallback across entire screen for browsers that intercept pointer events
+    window.addEventListener(
+      'touchstart',
+      (e) => {
+        if (isInteractiveOverlay(e.target)) return;
+        state.isHolding = true;
+        updateHoldHint();
+      },
+      { passive: true }
+    );
+    window.addEventListener(
+      'touchend',
+      () => {
+        if (!swipeActive) {
+          state.isHolding = false;
+          state.pointerActive = false;
+          updateHoldHint();
+        }
+      },
+      { passive: true }
+    );
+    window.addEventListener(
+      'touchcancel',
+      () => {
+        swipeActive = false;
+        swipePointerId = null;
+        state.isHolding = false;
+        state.swipeTargetX = 0;
+        state.pointerActive = false;
+        updateHoldHint();
+      },
+      { passive: true }
+    );
 
     window.addEventListener('blur', () => {
       swipeActive = false;
@@ -1283,13 +1268,14 @@
       state.isHolding = false;
       state.swipeTargetX = 0;
       state.pointerActive = false;
+      updateHoldHint();
     });
 
-    canvas.addEventListener('pointerleave', () => {
+    document.addEventListener('mouseleave', () => {
       state.pointerActive = false;
     });
 
-    canvas.addEventListener(
+    window.addEventListener(
       'wheel',
       (e) => {
         const now = performance.now();
@@ -1309,6 +1295,7 @@
       else if (e.key === ' ') {
         e.preventDefault();
         state.isPaused = !state.isPaused;
+        updateHoldHint();
       }
     });
 
