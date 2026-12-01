@@ -1,40 +1,37 @@
-# Animated ASCII Portrait
+# I Love You Ritu — Private Animated ASCII Portrait
 
-A glowing, interactive, mobile-responsive **Animated ASCII / Dot-Matrix Portrait** website built with HTML5 Canvas, CSS, and Vanilla JavaScript. Drop as many photos as you want into `images/` and it automatically transitions between them every **4 seconds** with smooth ASCII morph effects.
+A glowing, interactive, mobile-responsive **Animated ASCII Portrait** website protected by server-side **Auth.js + Google OAuth** with background silent authentication, zero login UI, and a 30-day HTTP-only encrypted session.
 
-## Adding Photos (As Many As You Want)
+## Security Model
 
-1. Put any number of photos (`.jpg`, `.jpeg`, `.png`, `.webp`, `.gif`, `.avif`) into the `images/` folder.
-2. When deploying to **Vercel**, `vercel.json` automatically runs `node sync-images.mjs` on every push — so every photo in `images/` is mapped automatically with zero manual steps.
-3. For local preview, run `./update-images.sh` (or `./start.sh`, which syncs automatically).
+- All private files (`index.html`, `styles.css`, `app.js`, `notes.js`, and `private/images/*`) live inside `private/` — outside Vercel's `public/` directory (`outputDirectory: "public"`).
+- Every page and asset request routes through `/api/serve`, which validates the HTTP-only Auth.js JWT cookie locally with `AUTH_SECRET` and enforces `email_verified === true` and membership in `ALLOWED_EMAIL`.
+- On unauthenticated visits to `/`:
+  1. The server initiates Google OAuth silently (`prompt=none`) via Auth.js without displaying any login screen or button.
+  2. If Google requires user interaction (e.g., first-time consent or multiple signed-in Google accounts), the callback falls back once to Google's account/consent flow (`prompt=select_account`) without rendering any custom login page.
+  3. If authentication fails or the verified Google email does not match `ALLOWED_EMAIL`, a minimal `access denied` (`403`) page is returned with zero private website content.
 
-### Optional: Customize Title, Captions & Timing
+## Setup (Vercel + Google OAuth)
 
-Edit `images/manifest.json` to customize the header text, timing, or add per-photo romantic captions:
+1. In **Google Cloud Console → APIs & Services → Credentials**, create an **OAuth 2.0 Web Application** client and add Authorized Redirect URIs:
+   - `https://<your-vercel-domain>/api/auth/callback/google`
+   - `http://localhost:4173/api/auth/callback/google` *(for local testing)*
+2. In **Vercel Project Settings → Environment Variables**, configure:
+   - `AUTH_SECRET` — generate with `openssl rand -base64 32`
+   - `GOOGLE_CLIENT_ID`
+   - `GOOGLE_CLIENT_SECRET`
+   - `ALLOWED_EMAIL` — comma-separated list of verified Google emails allowed to view the site (e.g. `her@gmail.com,you@gmail.com`)
+3. Deploy to Vercel.
 
-```json
-{
-  "title": "Every Pixel Is You",
-  "subtitle": "Made with code & a whole lot of love",
-  "intervalMs": 4000,
-  "images": [
-    { "src": "photo1.jpg", "caption": "My favorite smile" },
-    { "src": "photo2.jpg", "caption": "Still my best day" },
-    "photo3.jpg",
-    "photo4.jpg"
-  ]
-}
-```
+## Adding Photos & Editing Notes
 
-## Preview Locally
+- Add photos into `private/images/` — Vercel runs `node sync-images.mjs` automatically during build.
+- Edit love notes in `private/notes.js`.
+
+## Local Preview
+
+Update `.env` with your Google OAuth credentials and `ALLOWED_EMAIL`, then run:
 
 ```bash
 ./start.sh
 ```
-Open `http://localhost:4173` on your browser.
-
-## Deploy on Vercel & Share
-
-1. Push your photos + changes to GitHub (`git@github.com:prshannto/ritu.git`).
-2. Import the repository at [vercel.com/new](https://vercel.com/new) and click **Deploy**.
-3. Every time you add new images to `images/` and `git push`, Vercel automatically rebuilds the image map and updates your live link.

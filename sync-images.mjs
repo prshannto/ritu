@@ -10,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const IMAGES_DIR = path.join(__dirname, 'images');
+const IMAGES_DIR = path.join(__dirname, 'private', 'images');
 const MANIFEST_JSON_PATH = path.join(IMAGES_DIR, 'manifest.json');
 const MANIFEST_JS_PATH = path.join(IMAGES_DIR, 'manifest.js');
 

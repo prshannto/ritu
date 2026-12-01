@@ -13,7 +13,7 @@ import re
 import sys
 
 root = sys.argv[1]
-images_dir = os.path.join(root, "images")
+images_dir = os.path.join(root, "private", "images")
 manifest_json = os.path.join(images_dir, "manifest.json")
 manifest_js = os.path.join(images_dir, "manifest.js")
 exts = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".bmp"}

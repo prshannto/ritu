@@ -1,5 +1,16 @@
 {
   "framework": null,
   "buildCommand": "node sync-images.mjs",
-  "outputDirectory": "."
+  "outputDirectory": "public",
+  "functions": {
+    "api/serve.js": {
+      "includeFiles": "private/**"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/((?!api/).*)",
+      "destination": "/api/serve?path=$1"
+    }
+  ]
 }

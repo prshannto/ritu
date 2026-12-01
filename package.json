@@ -1,0 +1,14 @@
+{
+  "name": "i-love-you-ritu",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node sync-images.mjs",
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "@auth/core": "^0.41.3"
+  }
+}
+
