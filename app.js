@@ -54,16 +54,17 @@
     intervalMs: 4000,
     noteDurationMs: 3200,
     morphDurationMs: 1100,
+    introDurationMs: 1550,
 
     slides: [], // { order, src, img, loaded, gridBuffer, face, faceAnalyzed }
     loveNotes: DEFAULT_LOVE_NOTES,
     noteBuffers: new Map(), // noteIndex -> { r, g, b, lum }
-    noteIndex: 0,
 
-    currentIndex: 0,
-    nextSlideIndex: 0,
-    mode: 'photo', // 'photo' | 'morphToNote' | 'note' | 'morphToPhoto' | 'swipeMorph'
+    stepIndex: 0, // Even = photo, Odd = note (when slides.length > 1)
+    isMorphing: false,
     modeElapsedMs: 0,
+    introActive: false,
+    introElapsedMs: 0,
     fromBuffer: null,
     toBuffer: null,
     transitionDir: 1,
@@ -540,57 +541,56 @@
     noticeModal.classList.remove('hidden');
   }
 
-  function beginMorphToNote() {
-    if (state.slides.length <= 1) return;
-    const currBuf = ensureSlideBuffer(state.slides[state.currentIndex]);
-    const noteBuf = getNoteBuffer(state.noteIndex);
-    state.nextSlideIndex = (state.currentIndex + 1) % state.slides.length;
-    state.fromBuffer = currBuf;
-    state.toBuffer = noteBuf;
-    state.transitionDir = 1;
-    state.mode = 'morphToNote';
-    state.modeElapsedMs = 0;
+  function getTotalSteps() {
+    if (state.slides.length <= 1) return state.slides.length;
+    return state.slides.length * 2;
   }
 
-  function beginMorphToPhoto() {
-    const noteBuf = getNoteBuffer(state.noteIndex);
-    state.currentIndex = state.nextSlideIndex;
-    const nextBuf = ensureSlideBuffer(state.slides[state.currentIndex]);
-    const notes = state.loveNotes.length > 0 ? state.loveNotes : DEFAULT_LOVE_NOTES;
-    state.noteIndex = (state.noteIndex + 1) % notes.length;
-
-    state.fromBuffer = noteBuf;
-    state.toBuffer = nextBuf;
-    state.transitionDir = 1;
-    state.mode = 'morphToPhoto';
-    state.modeElapsedMs = 0;
+  function isStepPhoto(stepIdx) {
+    return state.slides.length <= 1 || stepIdx % 2 === 0;
   }
 
-  function swipeToSlide(targetIndex, dir = 1) {
-    if (state.slides.length <= 1) return;
-    const nextIdx = (targetIndex + state.slides.length) % state.slides.length;
-    if (nextIdx === state.currentIndex && state.mode === 'photo') return;
+  function getSlideForStep(stepIdx) {
+    if (state.slides.length === 0) return null;
+    if (state.slides.length === 1) return state.slides[0];
+    const idx = Math.floor(stepIdx / 2) % state.slides.length;
+    return state.slides[idx];
+  }
 
-    const currBuf =
-      state.mode === 'note'
-        ? getNoteBuffer(state.noteIndex)
-        : ensureSlideBuffer(state.slides[state.currentIndex]);
+  function getStepBuffer(stepIdx) {
+    if (state.slides.length === 0) return null;
+    if (isStepPhoto(stepIdx)) {
+      return ensureSlideBuffer(getSlideForStep(stepIdx));
+    }
+    const noteIdx = Math.floor(stepIdx / 2);
+    return getNoteBuffer(noteIdx);
+  }
 
-    state.currentIndex = nextIdx;
-    const nextBuf = ensureSlideBuffer(state.slides[state.currentIndex]);
+  function stepTo(targetStep, dir = 1) {
+    const total = getTotalSteps();
+    if (total <= 1) return;
+
+    const nextStep = ((targetStep % total) + total) % total;
+    if (nextStep === state.stepIndex && !state.isMorphing) return;
+
+    const currBuf = state.isMorphing && state.toBuffer ? state.toBuffer : getStepBuffer(state.stepIndex);
+    state.stepIndex = nextStep;
+    const nextBuf = getStepBuffer(nextStep);
+
+    state.introActive = false;
     state.fromBuffer = currBuf;
     state.toBuffer = nextBuf;
     state.transitionDir = dir >= 0 ? 1 : -1;
-    state.mode = 'swipeMorph';
+    state.isMorphing = true;
     state.modeElapsedMs = 0;
   }
 
   function nextSlide() {
-    swipeToSlide(state.currentIndex + 1, 1);
+    stepTo(state.stepIndex + 1, 1);
   }
 
   function prevSlide() {
-    swipeToSlide(state.currentIndex - 1, -1);
+    stepTo(state.stepIndex - 1, -1);
   }
 
   function spawnTrailSpark(x, y, burst = false) {
@@ -634,31 +634,32 @@
     }));
   }
 
-  function advanceSlideshow(timerDt) {
-    if (state.slides.length <= 1) return;
+  function advanceSlideshow(timerDt, animDt) {
+    if (state.introActive) {
+      state.introElapsedMs += animDt;
+      if (state.introElapsedMs >= state.introDurationMs) {
+        state.introActive = false;
+        state.introElapsedMs = state.introDurationMs;
+      }
+    }
+
+    if (getTotalSteps() <= 1) return;
 
     state.modeElapsedMs += timerDt;
 
-    if (state.mode === 'photo') {
-      if (state.modeElapsedMs >= state.intervalMs) {
-        beginMorphToNote();
-      }
-    } else if (state.mode === 'morphToNote') {
+    if (state.isMorphing) {
       if (state.modeElapsedMs >= state.morphDurationMs) {
-        state.mode = 'note';
-        state.modeElapsedMs = 0;
-      }
-    } else if (state.mode === 'note') {
-      if (state.modeElapsedMs >= state.noteDurationMs) {
-        beginMorphToPhoto();
-      }
-    } else if (state.mode === 'morphToPhoto' || state.mode === 'swipeMorph') {
-      if (state.modeElapsedMs >= state.morphDurationMs) {
-        state.mode = 'photo';
+        state.isMorphing = false;
         state.modeElapsedMs = 0;
         state.fromBuffer = null;
         state.toBuffer = null;
       }
+      return;
+    }
+
+    const holdMs = isStepPhoto(state.stepIndex) ? state.intervalMs : state.noteDurationMs;
+    if (state.modeElapsedMs >= holdMs) {
+      stepTo(state.stepIndex + 1, 1);
     }
   }
 
@@ -705,7 +706,7 @@
     const timerDt = Math.min(200, rawDt);
     state.lastFrameTime = now;
 
-    advanceSlideshow(timerDt);
+    advanceSlideshow(timerDt, dt);
 
     if (state.pointerActive) {
       state.pointerEnergy = Math.min(1, state.pointerEnergy + dt * 0.012);
@@ -729,31 +730,12 @@
 
     if (state.slides.length === 0) return;
 
-    let activeBuf = null;
-    const isMorphing =
-      state.mode === 'morphToNote' ||
-      state.mode === 'morphToPhoto' ||
-      state.mode === 'swipeMorph';
-
-    if (state.mode === 'note') {
-      activeBuf = getNoteBuffer(state.noteIndex);
-    } else if (state.mode === 'photo') {
-      activeBuf = ensureSlideBuffer(state.slides[state.currentIndex]);
-    } else if (isMorphing) {
-      if (!state.fromBuffer) state.fromBuffer = ensureSlideBuffer(state.slides[state.currentIndex]);
-      if (!state.toBuffer) {
-        state.toBuffer =
-          state.mode === 'morphToNote'
-            ? getNoteBuffer(state.noteIndex)
-            : ensureSlideBuffer(state.slides[state.currentIndex]);
-      }
-      activeBuf = state.toBuffer;
-    }
-
+    const isMorphing = state.isMorphing;
+    let activeBuf = isMorphing && state.toBuffer ? state.toBuffer : getStepBuffer(state.stepIndex);
     if (!activeBuf) return;
 
-    // Gaze & subtle parallax (only during portraits)
-    const isPortraitSteady = state.mode === 'photo';
+    // Gaze & subtle parallax (only on steady photo steps after intro)
+    const isPortraitSteady = !isMorphing && !state.introActive && isStepPhoto(state.stepIndex);
     let targetGazeX = 0;
     let targetGazeY = 0;
     if (isPortraitSteady) {
@@ -780,8 +762,13 @@
     const scrambleLen = SCRAMBLE_CHARS.length;
 
     const morphT = isMorphing ? clamp(state.modeElapsedMs / state.morphDurationMs, 0, 1) : 1;
+    const introT = state.introActive ? clamp(state.introElapsedMs / state.introDurationMs, 0, 1) : 1;
+    const centerScreenX = state.vw * 0.5;
+    const centerScreenY = state.vh * 0.48;
+    const halfCols = cols * 0.5;
+    const halfRows = rows * 0.5;
 
-    const currSlide = state.slides[state.currentIndex];
+    const currSlide = getSlideForStep(state.stepIndex);
     const eyesGrid = isPortraitSteady ? getFaceEyesGrid(currSlide, activeBuf) : null;
     const gazeShiftCol = Math.round(state.smoothGazeX * 1.6);
     const gazeShiftRow = Math.round(state.smoothGazeY * 0.9);
@@ -834,8 +821,8 @@
 
         const idx = row * cols + col;
         const sIdx = sampleRow * cols + sampleCol;
-        const homeX = originX + (col + 0.5) * cellW + state.smoothTiltX + state.swipeOffsetX;
-        const homeY = baseY;
+        let homeX = originX + (col + 0.5) * cellW + state.smoothTiltX + state.swipeOffsetX;
+        let homeY = baseY;
 
         let lum = activeBuf.lum[sIdx];
         let r = activeBuf.r[sIdx];
@@ -843,7 +830,32 @@
         let b = activeBuf.b[sIdx];
         let scrambleBoost = 0;
 
-        if (isMorphing && fromBuf && toBuf) {
+        if (state.introActive) {
+          const rNorm = Math.min(1, Math.hypot((col - halfCols) / halfCols, (row - halfRows) / halfRows));
+          const localIntro = clamp(introT * 1.35 - rNorm * 0.35, 0, 1);
+          if (localIntro <= 0.01) continue;
+
+          // Elastic 3D pop-out toward viewer (overshoots > 1.0x then locks onto 1.0x)
+          const c1 = 1.95;
+          const c3 = c1 + 1;
+          const u = localIntro - 1;
+          const back = 1 + c3 * u * u * u + c1 * u * u;
+          const popScale = 0.24 + 0.76 * back;
+
+          homeX = centerScreenX + (homeX - centerScreenX) * popScale;
+          homeY = centerScreenY + (homeY - centerScreenY) * popScale;
+
+          const emergeAlpha = smoothstep(0, 0.45, localIntro);
+          const surgeGlow = Math.sin(localIntro * Math.PI) * 0.28;
+          lum = clamp(lum * emergeAlpha + surgeGlow * lum, 0, 1);
+          r = Math.min(255, r * (emergeAlpha + surgeGlow));
+          g = Math.min(255, g * (emergeAlpha + surgeGlow));
+          b = Math.min(255, b * (emergeAlpha + surgeGlow));
+
+          if (localIntro < 0.72) {
+            scrambleBoost = Math.max(scrambleBoost, (1 - localIntro / 0.72) * 0.75);
+          }
+        } else if (isMorphing && fromBuf && toBuf) {
           const dirCol = state.transitionDir >= 0 ? col / cols : 1 - col / cols;
           const wavePos = dirCol * 0.58 + normRow * 0.42;
           const localP = smoothstep(wavePos * 0.5, wavePos * 0.5 + 0.5, morphT);
@@ -1018,10 +1030,11 @@
 
   async function loadSlidesProgressively(entries) {
     state.slides = [];
-    state.currentIndex = 0;
-    state.nextSlideIndex = 0;
-    state.mode = 'photo';
+    state.stepIndex = 0;
+    state.isMorphing = false;
     state.modeElapsedMs = 0;
+    state.introActive = false;
+    state.introElapsedMs = 0;
     state.fromBuffer = null;
     state.toBuffer = null;
 
@@ -1030,17 +1043,21 @@
     const firstSlide = await loadImageEntry(entries[0], 0);
     if (firstSlide) {
       state.slides.push(firstSlide);
+      state.introActive = true;
+      state.introElapsedMs = 0;
     }
 
     const restTasks = entries.slice(1).map((entry, idx) =>
       loadImageEntry(entry, idx + 1).then((slide) => {
         if (!slide) return;
-        const activeSlide = state.slides[state.currentIndex] || null;
+        const activeSlide = getSlideForStep(state.stepIndex);
+        const onPhotoStep = isStepPhoto(state.stepIndex);
         state.slides.push(slide);
         state.slides.sort((a, b) => a.order - b.order);
 
-        if (activeSlide) {
-          state.currentIndex = Math.max(0, state.slides.indexOf(activeSlide));
+        if (activeSlide && onPhotoStep && state.slides.length > 1) {
+          const newSlideIdx = Math.max(0, state.slides.indexOf(activeSlide));
+          state.stepIndex = newSlideIdx * 2;
         }
       })
     );
