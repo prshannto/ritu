@@ -58,8 +58,12 @@ body {
   bottom: calc(12px + env(safe-area-inset-bottom));
   transform: translateX(-50%);
   z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
   width: max-content;
-  max-width: 90vw;
+  max-width: 92vw;
   padding: 4px 12px;
   border-radius: 999px;
   background: rgba(0, 0, 0, 0.65);
@@ -67,14 +71,22 @@ body {
   font-weight: 500;
   letter-spacing: 0.08em;
   text-transform: lowercase;
-  color: rgba(255, 232, 240, 0.56);
+  color: rgba(255, 232, 240, 0.6);
   text-align: center;
   pointer-events: none;
   transition: color 0.25s ease, opacity 0.25s ease;
 }
 
 .hold-hint.paused {
-  color: rgba(255, 124, 168, 0.9);
+  color: rgba(255, 148, 184, 0.96);
+}
+
+.pixel-heart {
+  width: 11px;
+  height: 10px;
+  fill: #ff5c8a;
+  flex-shrink: 0;
+  filter: drop-shadow(0 0 6px rgba(255, 92, 138, 0.55));
 }
 
 /* Drag & Drop Overlay */

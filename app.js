@@ -15,6 +15,7 @@ import { LOVE_NOTES } from './notes.js';
   const canvas = document.getElementById('ascii-canvas');
   const ctx = canvas.getContext('2d', { alpha: false });
   const holdHintEl = document.getElementById('hold-hint');
+  const holdHintTextEl = document.getElementById('hold-hint-text');
   const fileInput = document.getElementById('file-input');
   const dropOverlay = document.getElementById('drop-overlay');
   const noticeModal = document.getElementById('notice-modal');
@@ -631,10 +632,10 @@ import { LOVE_NOTES } from './notes.js';
   }
 
   function updateHoldHint() {
-    if (!holdHintEl) return;
+    if (!holdHintEl || !holdHintTextEl) return;
     const paused = state.isHolding || state.isPaused;
     holdHintEl.classList.toggle('paused', paused);
-    holdHintEl.textContent = paused ? 'Paused — take your time ♡' : 'Press & hold anywhere to pause';
+    holdHintTextEl.textContent = paused ? 'take your time honey' : 'press and hold to pause honey';
   }
 
   function advanceSlideshow(timerDt, animDt) {
