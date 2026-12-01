@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#020204" />
+  <title>Animated ASCII Portrait</title>
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2309090f'/%3E%3Cpath d='M32 51s-16.5-10.3-21.3-19.6C7 24.3 10.6 16 18.6 16c4.9 0 9.1 2.9 13.4 8 4.3-5.1 8.5-8 13.4-8 8 0 11.6 8.3 7.9 15.4C48.5 40.7 32 51 32 51z' fill='%23ff5c8a'/%3E%3C/svg%3E"
+  />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app" class="app">
+    <canvas id="ascii-canvas" aria-label="Animated ASCII Portrait"></canvas>
+
+    <!-- Top Romantic Header -->
+    <header class="hud-top" id="hud-top">
+      <div class="brand-group">
+        <span class="pulse-heart" aria-hidden="true">&#10084;</span>
+        <div class="titles">
+          <h1 id="site-title" class="site-title">Every Pixel Is You</h1>
+          <p id="site-subtitle" class="site-subtitle">Made with code &amp; a whole lot of love</p>
+        </div>
+      </div>
+      <div class="slide-counter" id="slide-counter" aria-live="polite">
+        <span id="counter-current">01</span>
+        <span class="counter-sep">/</span>
+        <span id="counter-total">01</span>
+      </div>
+    </header>
+
+    <!-- Caption pill (shown if current photo has a caption) -->
+    <div id="caption-bar" class="caption-bar hidden" aria-live="polite">
+      <span id="caption-text"></span>
+    </div>
+
+    <!-- Bottom Floating Control Dock -->
+    <nav class="hud-bottom" id="hud-bottom" aria-label="Portrait Controls">
+      <div class="progress-track" aria-hidden="true">
+        <div class="progress-fill" id="progress-fill"></div>
+      </div>
+
+      <div class="controls-row">
+        <div class="nav-controls">
+          <button id="btn-prev" class="icon-btn" type="button" title="Previous photo" aria-label="Previous photo">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="15 18 9 12 15 6"></polyline>
+            </svg>
+          </button>
+
+          <button id="btn-play" class="icon-btn primary-btn" type="button" title="Pause / Play slideshow" aria-label="Pause slideshow">
+            <svg id="icon-pause" viewBox="0 0 24 24" fill="currentColor">
+              <rect x="6" y="5" width="4" height="14" rx="1"></rect>
+              <rect x="14" y="5" width="4" height="14" rx="1"></rect>
+            </svg>
+            <svg id="icon-play" class="hidden" viewBox="0 0 24 24" fill="currentColor">
+              <polygon points="7 5 19 12 7 19 7 5"></polygon>
+            </svg>
+          </button>
+
+          <button id="btn-next" class="icon-btn" type="button" title="Next photo" aria-label="Next photo">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="9 18 15 12 9 6"></polyline>
+            </svg>
+          </button>
+        </div>
+
+        <div id="dots-container" class="dots-container" role="tablist" aria-label="Select photo"></div>
+
+        <div class="mode-controls">
+          <button id="btn-palette" class="pill-btn" type="button" title="Switch color style">
+            <span class="pill-dot" id="palette-dot"></span>
+            <span id="palette-label">Color</span>
+          </button>
+
+          <button id="btn-transition" class="pill-btn" type="button" title="Switch transition effect">
+            <span id="transition-label">Wave</span>
+          </button>
+
+          <button id="btn-upload" class="icon-btn" type="button" title="Preview local photos" aria-label="Preview local photos">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="3"></rect>
+              <circle cx="8.5" cy="8.5" r="1.5"></circle>
+              <polyline points="21 15 16 10 5 21"></polyline>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </nav>
+
+    <!-- Hidden file input for quick drag-and-drop / local preview -->
+    <input id="file-input" type="file" accept="image/*" multiple class="hidden" />
+
+    <!-- Drag & Drop Overlay -->
+    <div id="drop-overlay" class="drop-overlay hidden">
+      <div class="drop-card">
+        <span class="drop-heart">&#10084;</span>
+        <p>Drop photos to turn them into ASCII magic</p>
+      </div>
+    </div>
+
+    <!-- Graceful fallback if opened via file:// (browser CORS restriction) or no images -->
+    <div id="notice-modal" class="notice-modal hidden" role="dialog" aria-modal="true" aria-labelledby="notice-title">
+      <div class="notice-card">
+        <div class="notice-badge">&#10084; Animated ASCII Portrait</div>
+        <h2 id="notice-title">Open with a local server or pick photos</h2>
+        <p id="notice-body">
+          Browsers block pixel reading when opening HTML directly via <code>file://</code>.
+          Pick your photos below for an instant preview, or run <code>./start.sh</code> to serve the <code>images/</code> folder.
+        </p>
+        <div class="notice-actions">
+          <button id="btn-notice-pick" class="cta-btn" type="button">Choose Photos to Preview</button>
+          <button id="btn-notice-close" class="ghost-btn" type="button">Dismiss</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Optional local manifest fallback -->
+  <script src="images/manifest.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
