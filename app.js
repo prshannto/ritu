@@ -7,12 +7,13 @@
   const TRAIL_CHARS = ['♡', '✦', '*', '·'];
 
   const DEFAULT_LOVE_NOTES = [
-    'I love you so much — I will love you for the rest of this life, and into the next life as well.',
-    'You are the most precious thing in my life, and I never ever want to lose you.',
-    'I am incomplete without you — me and you, us, we complete each other.',
-    "I don't ever want to hurt you, not even in my thoughts… I could never imagine hurting you.",
-    'You are the most gorgeous and beautiful woman I have ever seen…',
-    'Seeing you just makes my eyes glitter, like I am looking at something divine.',
+    'I love you so much',
+    'I will love you for the rest of my life, and into the next life as well',
+    'You are the most precious thing in my life, and I never want to lose you',
+    'I am incomplete without you — me and you, us, we complete each other',
+    "I don't ever want to hurt you, not even in my thoughts can I imagine it",
+    'You are the most gorgeous and beautiful woman I have ever seen',
+    'Seeing you just glitters my eyes, like I am seeing something divine',
   ];
 
   const RIGHT_EYE_IDX = [33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246];
@@ -21,8 +22,6 @@
   // DOM References
   const canvas = document.getElementById('ascii-canvas');
   const ctx = canvas.getContext('2d', { alpha: false });
-  const loveNoteEl = document.getElementById('love-note');
-  const loveNoteTextEl = document.getElementById('love-note-text');
   const fileInput = document.getElementById('file-input');
   const dropOverlay = document.getElementById('drop-overlay');
   const noticeModal = document.getElementById('notice-modal');
@@ -47,20 +46,27 @@
     originY: 0,
     fontSpec: '600 6px monospace',
 
+    // Spring-damper displacement buffers for smooth cursor repulsion
+    dispX: new Float32Array(0),
+    dispY: new Float32Array(0),
+    velX: new Float32Array(0),
+    velY: new Float32Array(0),
+
     intervalMs: 4000,
-    fadeOutDurationMs: 650,
     noteDurationMs: 3200,
-    fadeInDurationMs: 850,
-    swipeMorphDurationMs: 950,
+    morphDurationMs: 1100,
 
     slides: [], // { order, src, img, loaded, gridBuffer, face, faceAnalyzed }
     loveNotes: DEFAULT_LOVE_NOTES,
+    noteBuffers: new Map(), // noteIndex -> { r, g, b, lum }
     noteIndex: 0,
 
     currentIndex: 0,
-    previousIndex: 0,
-    phase: 'photo', // 'photo' | 'fadeOut' | 'note' | 'fadeIn' | 'swipeMorph'
-    phaseElapsedMs: 0,
+    nextSlideIndex: 0,
+    mode: 'photo', // 'photo' | 'morphToNote' | 'note' | 'morphToPhoto' | 'swipeMorph'
+    modeElapsedMs: 0,
+    fromBuffer: null,
+    toBuffer: null,
     transitionDir: 1,
 
     // Pointer / Hover / Touch / Gaze / Swipe
@@ -108,16 +114,16 @@
   }
 
   function initAmbientParticles() {
-    const count = state.vw < 560 ? 26 : 44;
+    const count = state.vw < 560 ? 24 : 42;
     const list = [];
     for (let i = 0; i < count; i++) {
       const char = AMBIENT_CHARS[i % AMBIENT_CHARS.length];
       list.push({
         x: Math.random() * state.vw,
         y: Math.random() * state.vh,
-        vy: 8 + Math.random() * 16,
+        vy: 8 + Math.random() * 15,
         vx: (Math.random() - 0.5) * 6,
-        alpha: 0.1 + Math.random() * 0.25,
+        alpha: 0.1 + Math.random() * 0.24,
         phase: Math.random() * Math.PI * 2,
         char,
         isHeart: char === '♡',
@@ -141,7 +147,7 @@
     canvas.style.width = `${state.vw}px`;
     canvas.style.height = `${state.vh}px`;
 
-    // Small, fine dot-matrix pixels for sharp facial detail
+    // Small, fine dot-matrix pixels for sharp facial detail & crisp pixel-art notes
     const portraitAreaW = Math.min(state.vw * 0.94, state.vh * 0.92);
     const targetPortraitCols = state.vw < 480 ? 86 : state.vw < 900 ? 106 : 122;
 
@@ -157,12 +163,21 @@
     const fontSize = (state.cellH * 0.94).toFixed(2);
     state.fontSpec = `600 ${fontSize}px "JetBrains Mono", "Fira Code", "SF Mono", Consolas, monospace`;
 
+    const total = state.cols * state.rows;
+    state.dispX = new Float32Array(total);
+    state.dispY = new Float32Array(total);
+    state.velX = new Float32Array(total);
+    state.velY = new Float32Array(total);
+
     sampleCanvas.width = state.cols;
     sampleCanvas.height = state.rows;
 
     for (const slide of state.slides) {
       slide.gridBuffer = null;
     }
+    state.noteBuffers.clear();
+    state.fromBuffer = null;
+    state.toBuffer = null;
 
     initAmbientParticles();
   }
@@ -252,7 +267,6 @@
       }
     }
 
-    // Adaptive exposure lift for dim/warm photos so facial features glow clearly
     const meanLum = lumCount > 0 ? lumSum / lumCount : 0.45;
     const exposureLift = clamp(0.46 / Math.max(0.16, meanLum), 1.0, 1.85);
     const gammaExp = exposureLift > 1.25 ? 0.88 : 0.96;
@@ -306,6 +320,116 @@
     }
 
     return { r: rArr, g: gArr, b: bArr, lum: lumArr, rect };
+  }
+
+  function wrapCanvasLines(measureCtx, text, maxWidth) {
+    const words = text.split(/\s+/);
+    const lines = [];
+    let current = '';
+
+    for (const word of words) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (measureCtx.measureText(candidate).width <= maxWidth) {
+        current = candidate;
+      } else {
+        if (current) lines.push(current);
+        current = word;
+      }
+    }
+    if (current) lines.push(current);
+    return lines;
+  }
+
+  function renderNoteToGrid(noteText) {
+    const { cols, rows, cellW, cellH } = state;
+    const total = cols * rows;
+
+    const rArr = new Uint8Array(total);
+    const gArr = new Uint8Array(total);
+    const bArr = new Uint8Array(total);
+    const lumArr = new Float32Array(total);
+
+    const aspectY = cellW / cellH;
+    const maxW = cols * 0.9;
+    const virtualH = rows / aspectY;
+    const maxH = virtualH * 0.82;
+
+    let fontSize = clamp(Math.floor(cols / 6.8), 13, 22);
+    let lines = [];
+
+    sampleCtx.save();
+    if ('letterSpacing' in sampleCtx) {
+      sampleCtx.letterSpacing = '0.6px';
+    }
+    while (fontSize >= 10) {
+      sampleCtx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+      lines = wrapCanvasLines(sampleCtx, noteText, maxW);
+      const lineStep = fontSize * 1.3;
+      const totalBlockH = lines.length * lineStep + fontSize * 1.65;
+      if (totalBlockH <= maxH) break;
+      fontSize -= 1;
+    }
+
+    sampleCtx.fillStyle = '#000000';
+    sampleCtx.fillRect(0, 0, cols, rows);
+
+    sampleCtx.scale(1, aspectY);
+    sampleCtx.textAlign = 'center';
+    sampleCtx.textBaseline = 'middle';
+
+    const lineStep = fontSize * 1.28;
+    const heartGap = fontSize * 1.6;
+    const blockH = lines.length * lineStep + heartGap;
+    const startY = (virtualH - blockH) * 0.5;
+
+    // Rose-pink pixel heart above the love note
+    sampleCtx.font = `800 ${Math.round(fontSize * 1.35)}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+    sampleCtx.fillStyle = '#ff5c93';
+    sampleCtx.fillText('♥', cols * 0.5, startY + fontSize * 0.5);
+
+    // Warm cream-to-blush gradient for the ASCII pixel-art words
+    const textGrad = sampleCtx.createLinearGradient(0, startY + heartGap, 0, startY + blockH);
+    textGrad.addColorStop(0, '#ffffff');
+    textGrad.addColorStop(0.55, '#ffe0ec');
+    textGrad.addColorStop(1, '#ff9ec0');
+
+    sampleCtx.font = `800 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+    sampleCtx.fillStyle = textGrad;
+
+    for (let i = 0; i < lines.length; i++) {
+      const y = startY + heartGap + (i + 0.5) * lineStep;
+      sampleCtx.fillText(lines[i], cols * 0.5, y);
+    }
+    sampleCtx.restore();
+
+    const pixels = sampleCtx.getImageData(0, 0, cols, rows).data;
+    for (let i = 0; i < total; i++) {
+      const p = i * 4;
+      const r = pixels[p];
+      const g = pixels[p + 1];
+      const b = pixels[p + 2];
+      const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+      if (lum > 0.22) {
+        // Keep letter strokes solid and readable in dense ASCII glyphs (# % & $ @)
+        const crispLum = clamp(0.68 + (lum - 0.22) * 0.42, 0.68, 1);
+        const boost = 1.25;
+        rArr[i] = Math.min(255, (r * boost) | 0);
+        gArr[i] = Math.min(255, (g * boost) | 0);
+        bArr[i] = Math.min(255, (b * boost) | 0);
+        lumArr[i] = crispLum;
+      }
+    }
+
+    return { r: rArr, g: gArr, b: bArr, lum: lumArr, rect: null };
+  }
+
+  function getNoteBuffer(noteIdx) {
+    const notes = state.loveNotes.length > 0 ? state.loveNotes : DEFAULT_LOVE_NOTES;
+    const key = noteIdx % notes.length;
+    if (!state.noteBuffers.has(key)) {
+      state.noteBuffers.set(key, renderNoteToGrid(notes[key]));
+    }
+    return state.noteBuffers.get(key);
   }
 
   function ensureSlideBuffer(slide) {
@@ -417,36 +541,49 @@
     noticeModal.classList.remove('hidden');
   }
 
-  function hideLoveNote() {
-    loveNoteEl.classList.remove('visible');
-  }
-
-  function showNextLoveNote() {
-    const notes = state.loveNotes.length > 0 ? state.loveNotes : DEFAULT_LOVE_NOTES;
-    const text = notes[state.noteIndex % notes.length];
-    state.noteIndex = (state.noteIndex + 1) % notes.length;
-    loveNoteTextEl.textContent = text;
-    loveNoteEl.classList.add('visible');
-  }
-
-  function startAutoInterlude() {
+  function beginMorphToNote() {
     if (state.slides.length <= 1) return;
-    state.phase = 'fadeOut';
-    state.phaseElapsedMs = 0;
+    const currBuf = ensureSlideBuffer(state.slides[state.currentIndex]);
+    const noteBuf = getNoteBuffer(state.noteIndex);
+    state.nextSlideIndex = (state.currentIndex + 1) % state.slides.length;
+    state.fromBuffer = currBuf;
+    state.toBuffer = noteBuf;
+    state.transitionDir = 1;
+    state.mode = 'morphToNote';
+    state.modeElapsedMs = 0;
   }
 
-  // Immediate swipe / keyboard navigation between photos
+  function beginMorphToPhoto() {
+    const noteBuf = getNoteBuffer(state.noteIndex);
+    state.currentIndex = state.nextSlideIndex;
+    const nextBuf = ensureSlideBuffer(state.slides[state.currentIndex]);
+    const notes = state.loveNotes.length > 0 ? state.loveNotes : DEFAULT_LOVE_NOTES;
+    state.noteIndex = (state.noteIndex + 1) % notes.length;
+
+    state.fromBuffer = noteBuf;
+    state.toBuffer = nextBuf;
+    state.transitionDir = 1;
+    state.mode = 'morphToPhoto';
+    state.modeElapsedMs = 0;
+  }
+
   function swipeToSlide(targetIndex, dir = 1) {
     if (state.slides.length <= 1) return;
     const nextIdx = (targetIndex + state.slides.length) % state.slides.length;
-    if (nextIdx === state.currentIndex && state.phase === 'photo') return;
+    if (nextIdx === state.currentIndex && state.mode === 'photo') return;
 
-    hideLoveNote();
-    state.previousIndex = state.currentIndex;
+    const currBuf =
+      state.mode === 'note'
+        ? getNoteBuffer(state.noteIndex)
+        : ensureSlideBuffer(state.slides[state.currentIndex]);
+
     state.currentIndex = nextIdx;
+    const nextBuf = ensureSlideBuffer(state.slides[state.currentIndex]);
+    state.fromBuffer = currBuf;
+    state.toBuffer = nextBuf;
     state.transitionDir = dir >= 0 ? 1 : -1;
-    state.phase = 'swipeMorph';
-    state.phaseElapsedMs = 0;
+    state.mode = 'swipeMorph';
+    state.modeElapsedMs = 0;
   }
 
   function nextSlide() {
@@ -460,16 +597,16 @@
   function spawnTrailSpark(x, y, burst = false) {
     const char = TRAIL_CHARS[Math.floor(Math.random() * TRAIL_CHARS.length)];
     state.trailSparks.push({
-      x: x + (Math.random() - 0.5) * (burst ? 26 : 12),
-      y: y + (Math.random() - 0.5) * (burst ? 26 : 12),
-      vx: (Math.random() - 0.5) * (burst ? 58 : 22),
-      vy: -14 - Math.random() * (burst ? 52 : 28),
+      x: x + (Math.random() - 0.5) * (burst ? 24 : 10),
+      y: y + (Math.random() - 0.5) * (burst ? 24 : 10),
+      vx: (Math.random() - 0.5) * (burst ? 58 : 20),
+      vy: -12 - Math.random() * (burst ? 48 : 24),
       life: 0,
-      maxLife: burst ? 950 : 720,
+      maxLife: burst ? 900 : 680,
       char,
       isHeart: char === '♡',
     });
-    if (state.trailSparks.length > 42) {
+    if (state.trailSparks.length > 36) {
       state.trailSparks.shift();
     }
   }
@@ -498,45 +635,35 @@
     }));
   }
 
-  function advanceSlideshowPhase(timerDt) {
+  function advanceSlideshow(timerDt) {
     if (state.slides.length <= 1) return;
 
-    state.phaseElapsedMs += timerDt;
+    state.modeElapsedMs += timerDt;
 
-    if (state.phase === 'photo') {
-      if (state.phaseElapsedMs >= state.intervalMs) {
-        startAutoInterlude();
+    if (state.mode === 'photo') {
+      if (state.modeElapsedMs >= state.intervalMs) {
+        beginMorphToNote();
       }
-    } else if (state.phase === 'fadeOut') {
-      if (state.phaseElapsedMs >= state.fadeOutDurationMs) {
-        state.previousIndex = state.currentIndex;
-        state.currentIndex = (state.currentIndex + 1) % state.slides.length;
-        state.phase = 'note';
-        state.phaseElapsedMs = 0;
-        showNextLoveNote();
+    } else if (state.mode === 'morphToNote') {
+      if (state.modeElapsedMs >= state.morphDurationMs) {
+        state.mode = 'note';
+        state.modeElapsedMs = 0;
       }
-    } else if (state.phase === 'note') {
-      if (state.phaseElapsedMs >= state.noteDurationMs) {
-        hideLoveNote();
-        state.phase = 'fadeIn';
-        state.phaseElapsedMs = 0;
-        state.transitionDir = 1;
+    } else if (state.mode === 'note') {
+      if (state.modeElapsedMs >= state.noteDurationMs) {
+        beginMorphToPhoto();
       }
-    } else if (state.phase === 'fadeIn') {
-      if (state.phaseElapsedMs >= state.fadeInDurationMs) {
-        state.phase = 'photo';
-        state.phaseElapsedMs = 0;
-      }
-    } else if (state.phase === 'swipeMorph') {
-      if (state.phaseElapsedMs >= state.swipeMorphDurationMs) {
-        state.phase = 'photo';
-        state.phaseElapsedMs = 0;
+    } else if (state.mode === 'morphToPhoto' || state.mode === 'swipeMorph') {
+      if (state.modeElapsedMs >= state.morphDurationMs) {
+        state.mode = 'photo';
+        state.modeElapsedMs = 0;
+        state.fromBuffer = null;
+        state.toBuffer = null;
       }
     }
   }
 
-  function renderParticles(now, dt, tSec, noteBoost) {
-    // Ambient drifting stardust & tiny hearts
+  function renderParticles(dt, tSec) {
     for (let i = 0; i < state.ambientParticles.length; i++) {
       const pt = state.ambientParticles[i];
       pt.y -= pt.vy * (dt * 0.001);
@@ -546,14 +673,13 @@
         pt.x = Math.random() * state.vw;
       }
       const twinkle = 0.55 + 0.45 * Math.sin(tSec * 2.1 + pt.phase);
-      const a = Math.min(0.65, pt.alpha * twinkle * (1 + noteBoost * 0.85)).toFixed(3);
+      const a = (pt.alpha * twinkle).toFixed(3);
       ctx.fillStyle = pt.isHeart
         ? `rgba(255, 92, 138, ${a})`
         : `rgba(245, 225, 255, ${a})`;
       ctx.fillText(pt.char, pt.x, pt.y);
     }
 
-    // Hover / Touch Sparkle Trail
     for (let i = state.trailSparks.length - 1; i >= 0; i--) {
       const sp = state.trailSparks[i];
       sp.life += dt;
@@ -564,7 +690,7 @@
       const p = sp.life / sp.maxLife;
       sp.x += sp.vx * (dt * 0.001);
       sp.y += sp.vy * (dt * 0.001);
-      const alpha = ((1 - p) * (1 - p) * 0.92).toFixed(3);
+      const alpha = ((1 - p) * (1 - p) * 0.88).toFixed(3);
       ctx.fillStyle = sp.isHeart
         ? `rgba(255, 92, 138, ${alpha})`
         : `rgba(255, 214, 153, ${alpha})`;
@@ -580,19 +706,17 @@
     const timerDt = Math.min(200, rawDt);
     state.lastFrameTime = now;
 
-    advanceSlideshowPhase(timerDt);
+    advanceSlideshow(timerDt);
 
-    // Smooth pointer aura energy
     if (state.pointerActive) {
-      state.pointerEnergy = Math.min(1, state.pointerEnergy + dt * 0.01);
+      state.pointerEnergy = Math.min(1, state.pointerEnergy + dt * 0.012);
     } else {
-      state.pointerEnergy = Math.max(0, state.pointerEnergy - dt * 0.0028);
+      state.pointerEnergy = Math.max(0, state.pointerEnergy - dt * 0.003);
     }
 
     const blinkAmount = updateBlink(now, dt);
     state.pulses = state.pulses.filter((p) => now - p.startTime < 1200);
 
-    // Clear pure black canvas
     ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, state.vw, state.vh);
@@ -602,60 +726,77 @@
     ctx.font = state.fontSpec;
 
     const tSec = now * 0.001;
-    const isNoteMode = state.phase === 'note';
-    renderParticles(now, dt, tSec, isNoteMode ? 1 : 0);
+    renderParticles(dt, tSec);
 
-    if (state.slides.length === 0 || isNoteMode) return;
+    if (state.slides.length === 0) return;
 
-    const currSlide = state.slides[state.currentIndex];
-    const currBuf = ensureSlideBuffer(currSlide);
-    if (!currBuf) return;
+    let activeBuf = null;
+    const isMorphing =
+      state.mode === 'morphToNote' ||
+      state.mode === 'morphToPhoto' ||
+      state.mode === 'swipeMorph';
 
-    const isSwipeMorph = state.phase === 'swipeMorph';
-    const prevSlideObj = isSwipeMorph ? state.slides[state.previousIndex] : null;
-    const prevBuf = prevSlideObj ? ensureSlideBuffer(prevSlideObj) : null;
+    if (state.mode === 'note') {
+      activeBuf = getNoteBuffer(state.noteIndex);
+    } else if (state.mode === 'photo') {
+      activeBuf = ensureSlideBuffer(state.slides[state.currentIndex]);
+    } else if (isMorphing) {
+      if (!state.fromBuffer) state.fromBuffer = ensureSlideBuffer(state.slides[state.currentIndex]);
+      if (!state.toBuffer) {
+        state.toBuffer =
+          state.mode === 'morphToNote'
+            ? getNoteBuffer(state.noteIndex)
+            : ensureSlideBuffer(state.slides[state.currentIndex]);
+      }
+      activeBuf = state.toBuffer;
+    }
 
-    // Gaze & 3D parallax
-    let targetGazeX, targetGazeY;
-    if (state.pointerHasMoved) {
-      targetGazeX = clamp((state.pointerX / state.vw - 0.5) * 2, -1, 1);
-      targetGazeY = clamp((state.pointerY / state.vh - 0.42) * 2, -1, 1);
-    } else {
-      targetGazeX = Math.sin(tSec * 0.65) * 0.6;
-      targetGazeY = Math.sin(tSec * 0.42) * 0.35;
+    if (!activeBuf) return;
+
+    // Gaze & subtle parallax (only during portraits)
+    const isPortraitSteady = state.mode === 'photo';
+    let targetGazeX = 0;
+    let targetGazeY = 0;
+    if (isPortraitSteady) {
+      if (state.pointerHasMoved) {
+        targetGazeX = clamp((state.pointerX / state.vw - 0.5) * 2, -1, 1);
+        targetGazeY = clamp((state.pointerY / state.vh - 0.42) * 2, -1, 1);
+      } else {
+        targetGazeX = Math.sin(tSec * 0.65) * 0.6;
+        targetGazeY = Math.sin(tSec * 0.42) * 0.35;
+      }
     }
 
     const lerp = 1 - Math.exp(-dt * 0.01);
     state.smoothGazeX += (targetGazeX - state.smoothGazeX) * lerp;
     state.smoothGazeY += (targetGazeY - state.smoothGazeY) * lerp;
-    state.smoothTiltX += (targetGazeX * 3.2 - state.smoothTiltX) * lerp;
-    state.smoothTiltY += (targetGazeY * 2.2 - state.smoothTiltY) * lerp;
+    state.smoothTiltX += (targetGazeX * 2.8 - state.smoothTiltX) * lerp;
+    state.smoothTiltY += (targetGazeY * 1.8 - state.smoothTiltY) * lerp;
     state.swipeOffsetX += (state.swipeTargetX - state.swipeOffsetX) * Math.min(1, dt * 0.02);
 
-    const breathY = Math.sin(tSec * 1.45) * 1.15;
+    const breathY = isPortraitSteady ? Math.sin(tSec * 1.45) * 1.1 : 0;
 
-    const { cols, rows, cellW, cellH, originX, originY } = state;
+    const { cols, rows, cellW, cellH, originX, originY, dispX, dispY, velX, velY } = state;
     const rampLen = ASCII_RAMP.length;
     const scrambleLen = SCRAMBLE_CHARS.length;
 
-    const pointerRadius = state.vw < 560 ? 82 : 118;
-    const pointerRadiusSq = pointerRadius * pointerRadius;
+    const morphT = isMorphing ? clamp(state.modeElapsedMs / state.morphDurationMs, 0, 1) : 1;
 
-    let fadeOutT = 0;
-    let fadeInT = 1;
-    let swipeT = 1;
-
-    if (state.phase === 'fadeOut') {
-      fadeOutT = clamp(state.phaseElapsedMs / state.fadeOutDurationMs, 0, 1);
-    } else if (state.phase === 'fadeIn') {
-      fadeInT = clamp(state.phaseElapsedMs / state.fadeInDurationMs, 0, 1);
-    } else if (isSwipeMorph) {
-      swipeT = clamp(state.phaseElapsedMs / state.swipeMorphDurationMs, 0, 1);
-    }
-
-    const eyesGrid = state.phase === 'photo' ? getFaceEyesGrid(currSlide, currBuf) : null;
+    const currSlide = state.slides[state.currentIndex];
+    const eyesGrid = isPortraitSteady ? getFaceEyesGrid(currSlide, activeBuf) : null;
     const gazeShiftCol = Math.round(state.smoothGazeX * 1.6);
     const gazeShiftRow = Math.round(state.smoothGazeY * 0.9);
+
+    // Repulsion physics constants (normalized to 60fps step)
+    const dtStep = Math.min(2.2, dt / 16.67);
+    const repelRadius = state.vw < 560 ? 96 : 148;
+    const repelRadiusSq = repelRadius * repelRadius;
+    const repelStrength = state.vw < 560 ? 4.4 : 6.2;
+    const springK = 0.095;
+    const damping = Math.pow(0.79, dtStep);
+
+    const fromBuf = state.fromBuffer;
+    const toBuf = state.toBuffer;
 
     for (let row = 0; row < rows; row++) {
       const baseY = originY + (row + 0.5) * cellH + breathY + state.smoothTiltY;
@@ -694,81 +835,101 @@
 
         const idx = row * cols + col;
         const sIdx = sampleRow * cols + sampleCol;
-        let drawX = originX + (col + 0.5) * cellW + state.smoothTiltX + state.swipeOffsetX;
-        let drawY = baseY;
+        const homeX = originX + (col + 0.5) * cellW + state.smoothTiltX + state.swipeOffsetX;
+        const homeY = baseY;
 
-        let lum = currBuf.lum[sIdx];
-        let r = currBuf.r[sIdx];
-        let g = currBuf.g[sIdx];
-        let b = currBuf.b[sIdx];
+        let lum = activeBuf.lum[sIdx];
+        let r = activeBuf.r[sIdx];
+        let g = activeBuf.g[sIdx];
+        let b = activeBuf.b[sIdx];
         let scrambleBoost = 0;
-        let visibility = 1;
 
-        if (state.phase === 'fadeOut') {
-          const wavePos = (col / cols) * 0.5 + normRow * 0.5;
-          const localOut = smoothstep(wavePos * 0.45, wavePos * 0.45 + 0.55, fadeOutT);
-          visibility = 1 - localOut;
-          if (localOut > 0.08 && localOut < 0.92) {
-            scrambleBoost = Math.sin(localOut * Math.PI);
-          }
-        } else if (state.phase === 'fadeIn') {
-          const wavePos = (col / cols) * 0.5 + normRow * 0.5;
-          const localIn = smoothstep(wavePos * 0.45, wavePos * 0.45 + 0.55, fadeInT);
-          visibility = localIn;
-          if (localIn > 0.08 && localIn < 0.92) {
-            scrambleBoost = Math.sin(localIn * Math.PI);
-          }
-        } else if (isSwipeMorph && prevBuf) {
+        if (isMorphing && fromBuf && toBuf) {
           const dirCol = state.transitionDir >= 0 ? col / cols : 1 - col / cols;
-          const wavePos = dirCol * 0.6 + normRow * 0.4;
-          const localP = smoothstep(wavePos * 0.52, wavePos * 0.52 + 0.48, swipeT);
+          const wavePos = dirCol * 0.58 + normRow * 0.42;
+          const localP = smoothstep(wavePos * 0.5, wavePos * 0.5 + 0.5, morphT);
           const invP = 1 - localP;
 
-          lum = prevBuf.lum[idx] * invP + currBuf.lum[idx] * localP;
-          r = prevBuf.r[idx] * invP + currBuf.r[idx] * localP;
-          g = prevBuf.g[idx] * invP + currBuf.g[idx] * localP;
-          b = prevBuf.b[idx] * invP + currBuf.b[idx] * localP;
+          lum = fromBuf.lum[idx] * invP + toBuf.lum[idx] * localP;
+          r = fromBuf.r[idx] * invP + toBuf.r[idx] * localP;
+          g = fromBuf.g[idx] * invP + toBuf.g[idx] * localP;
+          b = fromBuf.b[idx] * invP + toBuf.b[idx] * localP;
 
           if (localP > 0.08 && localP < 0.92) {
             scrambleBoost = Math.sin(localP * Math.PI);
           }
         }
 
-        if (visibility <= 0.02) continue;
-        if (lum < 0.032 && scrambleBoost < 0.15 && eyelidOverride === 0) continue;
+        // Update spring displacement cleanly even when returning to rest
+        let dxDisp = dispX[idx];
+        let dyDisp = dispY[idx];
+        let vx = velX[idx];
+        let vy = velY[idx];
 
-        lum *= visibility;
-        r *= visibility;
-        g *= visibility;
-        b *= visibility;
+        const activeCell = lum >= 0.032 || scrambleBoost >= 0.15 || eyelidOverride !== 0;
 
-        const shimmer = Math.sin(col * 0.14 + row * 0.09 - tSec * 1.9) * 0.04;
-        let displayLum = clamp(lum + shimmer + scrambleBoost * 0.14, 0, 1);
+        if (activeCell && state.pointerEnergy > 0.02) {
+          const cx = homeX + dxDisp * 0.35;
+          const cy = homeY + dyDisp * 0.35;
+          const pdx = cx - state.pointerX;
+          const pdy = cy - state.pointerY;
+          const distSq = pdx * pdx + pdy * pdy;
 
-        let forceHeart = false;
-
-        // Beautiful mouse hover / touch ripple animation
-        if (state.pointerEnergy > 0.02) {
-          const dx = drawX - state.pointerX;
-          const dy = drawY - state.pointerY;
-          const distSq = dx * dx + dy * dy;
-          if (distSq < pointerRadiusSq && distSq > 1) {
+          if (distSq < repelRadiusSq && distSq > 0.5) {
             const dist = Math.sqrt(distSq);
-            const falloff = (1 - dist / pointerRadius) * state.pointerEnergy;
-            displayLum = clamp(displayLum + falloff * 0.28, 0, 1);
-            const push = falloff * 2.8;
-            drawX += (dx / dist) * push;
-            drawY += (dy / dist) * push;
-            r = Math.min(255, r + falloff * 75);
-            g = Math.min(255, g + falloff * 28);
-            b = Math.min(255, b + falloff * 52);
-            if (falloff > 0.5 && ((col + row) % 9 === 0)) {
-              forceHeart = true;
-            }
+            const t = 1 - dist / repelRadius;
+            // Smooth parting force + subtle tangential swirl away from cursor
+            const force = t * t * repelStrength * state.pointerEnergy * dtStep;
+            const nx = pdx / dist;
+            const ny = pdy / dist;
+            vx += (nx - ny * 0.18) * force;
+            vy += (ny + nx * 0.18) * force;
           }
         }
 
-        // Tap / click expanding ripple wave
+        // Elastic spring back to home position
+        if (dxDisp !== 0 || dyDisp !== 0 || vx !== 0 || vy !== 0) {
+          vx = (vx - dxDisp * springK * dtStep) * damping;
+          vy = (vy - dyDisp * springK * dtStep) * damping;
+          dxDisp += vx * dtStep;
+          dyDisp += vy * dtStep;
+
+          if (Math.abs(dxDisp) < 0.04 && Math.abs(dyDisp) < 0.04 && Math.abs(vx) < 0.04 && Math.abs(vy) < 0.04) {
+            dxDisp = 0;
+            dyDisp = 0;
+            vx = 0;
+            vy = 0;
+          } else {
+            // Soft max leash so pixels flow smoothly without flying off screen
+            dxDisp = clamp(dxDisp, -38, 38);
+            dyDisp = clamp(dyDisp, -38, 38);
+          }
+
+          dispX[idx] = dxDisp;
+          dispY[idx] = dyDisp;
+          velX[idx] = vx;
+          velY[idx] = vy;
+        }
+
+        if (!activeCell) continue;
+
+        const drawX = homeX + dxDisp;
+        const drawY = homeY + dyDisp;
+        const dispMag = Math.hypot(dxDisp, dyDisp);
+        const dispGlow = clamp(dispMag / 22, 0, 1);
+
+        const shimmer = Math.sin(col * 0.14 + row * 0.09 - tSec * 1.9) * 0.04;
+        let displayLum = clamp(lum + shimmer + scrambleBoost * 0.14 + dispGlow * 0.22, 0, 1);
+
+        if (dispGlow > 0.05) {
+          r = Math.min(255, r + dispGlow * 85);
+          g = Math.min(255, g + dispGlow * 32);
+          b = Math.min(255, b + dispGlow * 62);
+        }
+
+        let forceHeart = false;
+
+        // Expanding tap / click ripple wave
         for (let p = 0; p < state.pulses.length; p++) {
           const pulse = state.pulses[p];
           const age = (now - pulse.startTime) / 1200;
@@ -777,11 +938,11 @@
           const diff = Math.abs(dist - ringR);
           if (diff < 32) {
             const waveForce = (1 - diff / 32) * (1 - age);
-            displayLum = clamp(displayLum + waveForce * 0.42, 0, 1);
+            displayLum = clamp(displayLum + waveForce * 0.4, 0, 1);
             r = Math.min(255, r + waveForce * 95);
             g = Math.min(255, g + waveForce * 38);
             b = Math.min(255, b + waveForce * 68);
-            if (waveForce > 0.38 && ((col + row) % 7 === 0)) {
+            if (waveForce > 0.4 && ((col + row) % 7 === 0)) {
               forceHeart = true;
             }
           }
@@ -793,9 +954,9 @@
         } else if (eyelidOverride === 1) {
           const skinRow = clamp(row - 3, 0, rows - 1);
           const skinIdx = skinRow * cols + col;
-          r = Math.max(r, currBuf.r[skinIdx]);
-          g = Math.max(g, currBuf.g[skinIdx]);
-          b = Math.max(b, currBuf.b[skinIdx]);
+          r = Math.max(r, activeBuf.r[skinIdx]);
+          g = Math.max(g, activeBuf.g[skinIdx]);
+          b = Math.max(b, activeBuf.b[skinIdx]);
           char = ':';
         } else if (eyelidOverride === 2) {
           char = '-';
@@ -859,10 +1020,11 @@
   async function loadSlidesProgressively(entries) {
     state.slides = [];
     state.currentIndex = 0;
-    state.previousIndex = 0;
-    state.phase = 'photo';
-    state.phaseElapsedMs = 0;
-    hideLoveNote();
+    state.nextSlideIndex = 0;
+    state.mode = 'photo';
+    state.modeElapsedMs = 0;
+    state.fromBuffer = null;
+    state.toBuffer = null;
 
     if (entries.length === 0) return 0;
 
@@ -875,16 +1037,11 @@
       loadImageEntry(entry, idx + 1).then((slide) => {
         if (!slide) return;
         const activeSlide = state.slides[state.currentIndex] || null;
-        const prevSlide = state.slides[state.previousIndex] || null;
-
         state.slides.push(slide);
         state.slides.sort((a, b) => a.order - b.order);
 
         if (activeSlide) {
           state.currentIndex = Math.max(0, state.slides.indexOf(activeSlide));
-        }
-        if (prevSlide) {
-          state.previousIndex = Math.max(0, state.slides.indexOf(prevSlide));
         }
       })
     );
@@ -1012,6 +1169,10 @@
       swipePointerId = null;
       state.swipeTargetX = 0;
 
+      if (e.pointerType !== 'mouse') {
+        state.pointerActive = false;
+      }
+
       if (Math.abs(dx) >= 36 && Math.abs(dx) > Math.abs(dy) * 1.15) {
         if (dx < 0) nextSlide();
         else prevSlide();
@@ -1026,6 +1187,7 @@
         swipeActive = false;
         swipePointerId = null;
         state.swipeTargetX = 0;
+        state.pointerActive = false;
       }
     });
 
