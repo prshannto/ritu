@@ -113,3 +113,4 @@ export default async function handler(nodeReq, nodeRes) {
   const webRes = await handleAuthRequest(webReq);
   await sendWebResponse(nodeRes, webRes);
 }
+
