@@ -48,6 +48,40 @@ body {
   display: none !important;
 }
 
+/* Top Story Progress Bar (Instagram / WhatsApp Stories style) */
+.story-bars {
+  position: fixed;
+  top: calc(10px + env(safe-area-inset-top));
+  left: clamp(10px, 3vw, 24px);
+  right: clamp(10px, 3vw, 24px);
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.story-segment {
+  flex: 1;
+  height: 2.5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  overflow: hidden;
+}
+
+.story-segment-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 0 8px rgba(255, 92, 138, 0.45);
+  transition: background-color 0.2s ease;
+}
+
+.story-bars.paused .story-segment.active .story-segment-fill {
+  background: #ff7ca8;
+}
+
 /* Drag & Drop Overlay */
 .drop-overlay {
   position: fixed;

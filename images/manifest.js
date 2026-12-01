@@ -4,11 +4,11 @@ window.ASCII_PORTRAIT_MANIFEST = {
   "subtitle": "Made with code & a whole lot of love",
   "intervalMs": 4000,
   "images": [
-    "WhatsApp Image 2026-12-01 at 16.40.56.jpeg",
-    "WhatsApp Image 2026-12-01 at 16.40.57 (1).jpeg",
-    "WhatsApp Image 2026-12-01 at 16.40.57 (2).jpeg",
-    "WhatsApp Image 2026-12-01 at 16.40.57 (3).jpeg",
-    "WhatsApp Image 2026-12-01 at 16.40.57.jpeg",
-    "WhatsApp Image 2026-12-01 at 16.40.58.jpeg"
+    "1.jpeg",
+    "2.jpeg",
+    "3.jpeg",
+    "4.jpeg",
+    "5.jpeg",
+    "6.jpeg"
   ]
 };

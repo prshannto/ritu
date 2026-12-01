@@ -21,6 +21,7 @@
   // DOM References
   const canvas = document.getElementById('ascii-canvas');
   const ctx = canvas.getContext('2d', { alpha: false });
+  const storyBarsEl = document.getElementById('story-bars');
   const fileInput = document.getElementById('file-input');
   const dropOverlay = document.getElementById('drop-overlay');
   const noticeModal = document.getElementById('notice-modal');
@@ -52,16 +53,20 @@
     velY: new Float32Array(0),
 
     intervalMs: 4000,
-    noteDurationMs: 3200,
+    noteDurationMs: 4600,
     morphDurationMs: 1100,
     introDurationMs: 1550,
 
     slides: [], // { order, src, img, loaded, gridBuffer, face, faceAnalyzed }
     loveNotes: DEFAULT_LOVE_NOTES,
     noteBuffers: new Map(), // noteIndex -> { r, g, b, lum }
+    storyFills: [],
+    storySegments: [],
 
     stepIndex: 0, // Even = photo, Odd = note (when slides.length > 1)
     isMorphing: false,
+    isHolding: false,
+    isPaused: false,
     modeElapsedMs: 0,
     introActive: false,
     introElapsedMs: 0,
@@ -634,6 +639,56 @@
     }));
   }
 
+  function rebuildStoryBars() {
+    if (!storyBarsEl) return;
+    const total = getTotalSteps();
+    storyBarsEl.innerHTML = '';
+    state.storyFills = [];
+    state.storySegments = [];
+
+    if (total <= 1) return;
+
+    for (let i = 0; i < total; i++) {
+      const seg = document.createElement('div');
+      seg.className = 'story-segment';
+      const fill = document.createElement('div');
+      fill.className = 'story-segment-fill';
+      seg.appendChild(fill);
+      storyBarsEl.appendChild(seg);
+      state.storySegments.push(seg);
+      state.storyFills.push(fill);
+    }
+    updateStoryBars();
+  }
+
+  function updateStoryBars() {
+    const total = state.storyFills.length;
+    if (total === 0) return;
+
+    const paused = state.isHolding || state.isPaused;
+    storyBarsEl.classList.toggle('paused', paused);
+
+    for (let i = 0; i < total; i++) {
+      const seg = state.storySegments[i];
+      const fill = state.storyFills[i];
+      seg.classList.toggle('active', i === state.stepIndex);
+
+      if (i < state.stepIndex) {
+        fill.style.width = '100%';
+      } else if (i === state.stepIndex) {
+        if (state.isMorphing) {
+          fill.style.width = '0%';
+        } else {
+          const holdMs = isStepPhoto(i) ? state.intervalMs : state.noteDurationMs;
+          const pct = clamp((state.modeElapsedMs / holdMs) * 100, 0, 100);
+          fill.style.width = `${pct.toFixed(2)}%`;
+        }
+      } else {
+        fill.style.width = '0%';
+      }
+    }
+  }
+
   function advanceSlideshow(timerDt, animDt) {
     if (state.introActive) {
       state.introElapsedMs += animDt;
@@ -645,22 +700,27 @@
 
     if (getTotalSteps() <= 1) return;
 
-    state.modeElapsedMs += timerDt;
-
     if (state.isMorphing) {
+      state.modeElapsedMs += timerDt;
       if (state.modeElapsedMs >= state.morphDurationMs) {
         state.isMorphing = false;
         state.modeElapsedMs = 0;
         state.fromBuffer = null;
         state.toBuffer = null;
       }
+      updateStoryBars();
       return;
     }
 
-    const holdMs = isStepPhoto(state.stepIndex) ? state.intervalMs : state.noteDurationMs;
-    if (state.modeElapsedMs >= holdMs) {
-      stepTo(state.stepIndex + 1, 1);
+    if (!state.isHolding && !state.isPaused) {
+      state.modeElapsedMs += timerDt;
+      const holdMs = isStepPhoto(state.stepIndex) ? state.intervalMs : state.noteDurationMs;
+      if (state.modeElapsedMs >= holdMs) {
+        stepTo(state.stepIndex + 1, 1);
+      }
     }
+
+    updateStoryBars();
   }
 
   function renderParticles(dt, tSec) {
@@ -1045,6 +1105,7 @@
       state.slides.push(firstSlide);
       state.introActive = true;
       state.introElapsedMs = 0;
+      rebuildStoryBars();
     }
 
     const restTasks = entries.slice(1).map((entry, idx) =>
@@ -1059,6 +1120,7 @@
           const newSlideIdx = Math.max(0, state.slides.indexOf(activeSlide));
           state.stepIndex = newSlideIdx * 2;
         }
+        rebuildStoryBars();
       })
     );
 
@@ -1136,8 +1198,11 @@
     let swipePointerId = null;
     let swipeStartX = 0;
     let swipeStartY = 0;
+    let swipeStartAt = 0;
     let swipeActive = false;
     let lastWheelSwipeAt = 0;
+
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
     canvas.addEventListener('pointerdown', (e) => {
       state.pointerX = e.clientX;
@@ -1149,7 +1214,9 @@
         swipePointerId = e.pointerId;
         swipeStartX = e.clientX;
         swipeStartY = e.clientY;
+        swipeStartAt = performance.now();
         swipeActive = true;
+        state.isHolding = true;
         try {
           canvas.setPointerCapture(e.pointerId);
         } catch {
@@ -1180,9 +1247,11 @@
       if (!swipeActive || e.pointerId !== swipePointerId) return;
       const dx = e.clientX - swipeStartX;
       const dy = e.clientY - swipeStartY;
+      const holdMs = performance.now() - swipeStartAt;
 
       swipeActive = false;
       swipePointerId = null;
+      state.isHolding = false;
       state.swipeTargetX = 0;
 
       if (e.pointerType !== 'mouse') {
@@ -1192,7 +1261,7 @@
       if (Math.abs(dx) >= 36 && Math.abs(dx) > Math.abs(dy) * 1.15) {
         if (dx < 0) nextSlide();
         else prevSlide();
-      } else if (Math.hypot(dx, dy) < 12) {
+      } else if (holdMs < 260 && Math.hypot(dx, dy) < 12) {
         spawnPulse(e.clientX, e.clientY);
       }
     }
@@ -1202,9 +1271,18 @@
       if (e.pointerId === swipePointerId) {
         swipeActive = false;
         swipePointerId = null;
+        state.isHolding = false;
         state.swipeTargetX = 0;
         state.pointerActive = false;
       }
+    });
+
+    window.addEventListener('blur', () => {
+      swipeActive = false;
+      swipePointerId = null;
+      state.isHolding = false;
+      state.swipeTargetX = 0;
+      state.pointerActive = false;
     });
 
     canvas.addEventListener('pointerleave', () => {
@@ -1228,6 +1306,10 @@
     window.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowRight') nextSlide();
       else if (e.key === 'ArrowLeft') prevSlide();
+      else if (e.key === ' ') {
+        e.preventDefault();
+        state.isPaused = !state.isPaused;
+      }
     });
 
     window.addEventListener('dragenter', (e) => {
