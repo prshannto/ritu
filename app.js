@@ -3,6 +3,17 @@
 
   const ASCII_RAMP = ' .:-=+*#%&$@';
   const SCRAMBLE_CHARS = '@#%&$*+=-:.';
+  const AMBIENT_CHARS = ['·', '✦', '+', '♡', '.'];
+  const TRAIL_CHARS = ['♡', '✦', '*', '·'];
+
+  const DEFAULT_LOVE_NOTES = [
+    'I love you so much — I will love you for the rest of this life, and into the next life as well.',
+    'You are the most precious thing in my life, and I never ever want to lose you.',
+    'I am incomplete without you — me and you, us, we complete each other.',
+    "I don't ever want to hurt you, not even in my thoughts… I could never imagine hurting you.",
+    'You are the most gorgeous and beautiful woman I have ever seen…',
+    'Seeing you just makes my eyes glitter, like I am looking at something divine.',
+  ];
 
   const RIGHT_EYE_IDX = [33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246];
   const LEFT_EYE_IDX = [362, 382, 381, 380, 374, 373, 390, 249, 263, 466, 388, 387, 386, 385, 384, 398];
@@ -10,6 +21,8 @@
   // DOM References
   const canvas = document.getElementById('ascii-canvas');
   const ctx = canvas.getContext('2d', { alpha: false });
+  const loveNoteEl = document.getElementById('love-note');
+  const loveNoteTextEl = document.getElementById('love-note-text');
   const fileInput = document.getElementById('file-input');
   const dropOverlay = document.getElementById('drop-overlay');
   const noticeModal = document.getElementById('notice-modal');
@@ -28,28 +41,36 @@
     dpr: 1,
     cols: 0,
     rows: 0,
-    cellW: 10,
-    cellH: 12.4,
+    cellW: 5,
+    cellH: 6.2,
     originX: 0,
     originY: 0,
-    fontSpec: '700 12px monospace',
+    fontSpec: '600 6px monospace',
 
     intervalMs: 4000,
-    transitionDurationMs: 1150,
+    fadeOutDurationMs: 650,
+    noteDurationMs: 3200,
+    fadeInDurationMs: 850,
+    swipeMorphDurationMs: 950,
 
-    slides: [], // { order, src, img, loaded, gridBuffer, face }
+    slides: [], // { order, src, img, loaded, gridBuffer, face, faceAnalyzed }
+    loveNotes: DEFAULT_LOVE_NOTES,
+    noteIndex: 0,
+
     currentIndex: 0,
     previousIndex: 0,
-    slideElapsedMs: 0,
-    transitionElapsedMs: 0,
-    isTransitioning: false,
+    phase: 'photo', // 'photo' | 'fadeOut' | 'note' | 'fadeIn' | 'swipeMorph'
+    phaseElapsedMs: 0,
     transitionDir: 1,
 
-    // Pointer / Gaze / Parallax / Swipe
+    // Pointer / Hover / Touch / Gaze / Swipe
     pointerX: 0,
     pointerY: 0,
     pointerHasMoved: false,
     pointerActive: false,
+    pointerEnergy: 0,
+    lastTrailX: -9999,
+    lastTrailY: -9999,
     swipeOffsetX: 0,
     swipeTargetX: 0,
     smoothGazeX: 0,
@@ -58,15 +79,17 @@
     smoothTiltY: 0,
 
     // Blink scheduler
-    blinkPhase: 0, // 0 = open, >0 = blinking
+    blinkPhase: 0,
     nextBlinkAt: 2200,
     blinkDuration: 190,
     pendingDoubleBlink: false,
 
-    // Tap pulses
+    // Particles & Tap Pulses
+    ambientParticles: [],
+    trailSparks: [],
     pulses: [],
 
-    // FaceLandmarker (loaded lazily from CDN, optional)
+    // FaceLandmarker (optional CDN auto-detection)
     faceLandmarker: null,
     faceModelLoading: false,
 
@@ -84,6 +107,25 @@
     return t * t * (3 - 2 * t);
   }
 
+  function initAmbientParticles() {
+    const count = state.vw < 560 ? 26 : 44;
+    const list = [];
+    for (let i = 0; i < count; i++) {
+      const char = AMBIENT_CHARS[i % AMBIENT_CHARS.length];
+      list.push({
+        x: Math.random() * state.vw,
+        y: Math.random() * state.vh,
+        vy: 8 + Math.random() * 16,
+        vx: (Math.random() - 0.5) * 6,
+        alpha: 0.1 + Math.random() * 0.25,
+        phase: Math.random() * Math.PI * 2,
+        char,
+        isHeart: char === '♡',
+      });
+    }
+    state.ambientParticles = list;
+  }
+
   function computeGrid() {
     state.vw = window.innerWidth;
     state.vh = window.innerHeight;
@@ -99,7 +141,7 @@
     canvas.style.width = `${state.vw}px`;
     canvas.style.height = `${state.vh}px`;
 
-    // Crisp, small dot-matrix pixels for high facial detail
+    // Small, fine dot-matrix pixels for sharp facial detail
     const portraitAreaW = Math.min(state.vw * 0.94, state.vh * 0.92);
     const targetPortraitCols = state.vw < 480 ? 86 : state.vw < 900 ? 106 : 122;
 
@@ -121,6 +163,8 @@
     for (const slide of state.slides) {
       slide.gridBuffer = null;
     }
+
+    initAmbientParticles();
   }
 
   function getImageGridRect(img) {
@@ -152,10 +196,6 @@
       gy: (drawScreenY - originY) / cellH,
       gw: drawScreenW / cellW,
       gh: drawScreenH / cellH,
-      screenX: drawScreenX,
-      screenY: drawScreenY,
-      screenW: drawScreenW,
-      screenH: drawScreenH,
     };
   }
 
@@ -276,7 +316,6 @@
     return slide.gridBuffer;
   }
 
-  // Lazy-load MediaPipe FaceLandmarker from jsDelivr for automatic blinking & eye-tracking
   async function initFaceLandmarker() {
     if (state.faceLandmarker || state.faceModelLoading) return;
     state.faceModelLoading = true;
@@ -295,14 +334,13 @@
         numFaces: 1,
       });
 
-      // Analyze any slides that already finished loading
       for (const slide of state.slides) {
         if (slide.loaded && !slide.faceAnalyzed) {
           detectFaceForSlide(slide);
         }
       }
     } catch {
-      // Offline or blocked CDN — gracefully falls back to shimmer, breathing, parallax, and morphs
+      // Gracefully falls back when offline
     } finally {
       state.faceModelLoading = false;
     }
@@ -336,16 +374,12 @@
 
       const rightEye = summarizeEye(landmarks, RIGHT_EYE_IDX);
       const leftEye = summarizeEye(landmarks, LEFT_EYE_IDX);
-      const chin = landmarks[152] || { x: (rightEye.cx + leftEye.cx) * 0.5, y: 0.75 };
 
       slide.face = {
         eyes: [rightEye, leftEye],
-        centerX: (rightEye.cx + leftEye.cx) * 0.5,
-        centerY: (rightEye.cy + leftEye.cy) * 0.5,
-        chinY: chin.y,
       };
     } catch {
-      // Ignore detection failures on unusual images
+      // Ignore detection errors
     }
   }
 
@@ -367,7 +401,6 @@
     }
 
     if (state.blinkPhase <= 0) return 0;
-    // Fast close (0..0.4), slightly slower open (0.4..1)
     if (state.blinkPhase < 0.4) {
       return smoothstep(0, 0.4, state.blinkPhase);
     }
@@ -384,25 +417,61 @@
     noticeModal.classList.remove('hidden');
   }
 
-  function goToSlide(targetIndex, dir = 1) {
+  function hideLoveNote() {
+    loveNoteEl.classList.remove('visible');
+  }
+
+  function showNextLoveNote() {
+    const notes = state.loveNotes.length > 0 ? state.loveNotes : DEFAULT_LOVE_NOTES;
+    const text = notes[state.noteIndex % notes.length];
+    state.noteIndex = (state.noteIndex + 1) % notes.length;
+    loveNoteTextEl.textContent = text;
+    loveNoteEl.classList.add('visible');
+  }
+
+  function startAutoInterlude() {
+    if (state.slides.length <= 1) return;
+    state.phase = 'fadeOut';
+    state.phaseElapsedMs = 0;
+  }
+
+  // Immediate swipe / keyboard navigation between photos
+  function swipeToSlide(targetIndex, dir = 1) {
     if (state.slides.length <= 1) return;
     const nextIdx = (targetIndex + state.slides.length) % state.slides.length;
-    if (nextIdx === state.currentIndex) return;
+    if (nextIdx === state.currentIndex && state.phase === 'photo') return;
 
+    hideLoveNote();
     state.previousIndex = state.currentIndex;
     state.currentIndex = nextIdx;
     state.transitionDir = dir >= 0 ? 1 : -1;
-    state.isTransitioning = true;
-    state.transitionElapsedMs = 0;
-    state.slideElapsedMs = 0;
+    state.phase = 'swipeMorph';
+    state.phaseElapsedMs = 0;
   }
 
   function nextSlide() {
-    goToSlide(state.currentIndex + 1, 1);
+    swipeToSlide(state.currentIndex + 1, 1);
   }
 
   function prevSlide() {
-    goToSlide(state.currentIndex - 1, -1);
+    swipeToSlide(state.currentIndex - 1, -1);
+  }
+
+  function spawnTrailSpark(x, y, burst = false) {
+    const char = TRAIL_CHARS[Math.floor(Math.random() * TRAIL_CHARS.length)];
+    state.trailSparks.push({
+      x: x + (Math.random() - 0.5) * (burst ? 26 : 12),
+      y: y + (Math.random() - 0.5) * (burst ? 26 : 12),
+      vx: (Math.random() - 0.5) * (burst ? 58 : 22),
+      vy: -14 - Math.random() * (burst ? 52 : 28),
+      life: 0,
+      maxLife: burst ? 950 : 720,
+      char,
+      isHeart: char === '♡',
+    });
+    if (state.trailSparks.length > 42) {
+      state.trailSparks.shift();
+    }
   }
 
   function spawnPulse(x, y) {
@@ -412,7 +481,10 @@
       startTime: performance.now(),
       maxRadius: Math.max(state.vw, state.vh) * 0.36,
     });
-    if (state.pulses.length > 4) state.pulses.shift();
+    for (let i = 0; i < 6; i++) {
+      spawnTrailSpark(x, y, true);
+    }
+    if (state.pulses.length > 5) state.pulses.shift();
   }
 
   function getFaceEyesGrid(slide, buf) {
@@ -421,9 +493,83 @@
     return slide.face.eyes.map((eye) => ({
       cx: gx + eye.cx * gw,
       cy: gy + eye.cy * gh,
-      rx: Math.max(1.6, eye.rx * gw),
-      ry: Math.max(1.2, eye.ry * gh),
+      rx: Math.max(1.8, eye.rx * gw),
+      ry: Math.max(1.4, eye.ry * gh),
     }));
+  }
+
+  function advanceSlideshowPhase(timerDt) {
+    if (state.slides.length <= 1) return;
+
+    state.phaseElapsedMs += timerDt;
+
+    if (state.phase === 'photo') {
+      if (state.phaseElapsedMs >= state.intervalMs) {
+        startAutoInterlude();
+      }
+    } else if (state.phase === 'fadeOut') {
+      if (state.phaseElapsedMs >= state.fadeOutDurationMs) {
+        state.previousIndex = state.currentIndex;
+        state.currentIndex = (state.currentIndex + 1) % state.slides.length;
+        state.phase = 'note';
+        state.phaseElapsedMs = 0;
+        showNextLoveNote();
+      }
+    } else if (state.phase === 'note') {
+      if (state.phaseElapsedMs >= state.noteDurationMs) {
+        hideLoveNote();
+        state.phase = 'fadeIn';
+        state.phaseElapsedMs = 0;
+        state.transitionDir = 1;
+      }
+    } else if (state.phase === 'fadeIn') {
+      if (state.phaseElapsedMs >= state.fadeInDurationMs) {
+        state.phase = 'photo';
+        state.phaseElapsedMs = 0;
+      }
+    } else if (state.phase === 'swipeMorph') {
+      if (state.phaseElapsedMs >= state.swipeMorphDurationMs) {
+        state.phase = 'photo';
+        state.phaseElapsedMs = 0;
+      }
+    }
+  }
+
+  function renderParticles(now, dt, tSec, noteBoost) {
+    // Ambient drifting stardust & tiny hearts
+    for (let i = 0; i < state.ambientParticles.length; i++) {
+      const pt = state.ambientParticles[i];
+      pt.y -= pt.vy * (dt * 0.001);
+      pt.x += Math.sin(tSec * 0.8 + pt.phase) * pt.vx * (dt * 0.001);
+      if (pt.y < -16) {
+        pt.y = state.vh + 16;
+        pt.x = Math.random() * state.vw;
+      }
+      const twinkle = 0.55 + 0.45 * Math.sin(tSec * 2.1 + pt.phase);
+      const a = Math.min(0.65, pt.alpha * twinkle * (1 + noteBoost * 0.85)).toFixed(3);
+      ctx.fillStyle = pt.isHeart
+        ? `rgba(255, 92, 138, ${a})`
+        : `rgba(245, 225, 255, ${a})`;
+      ctx.fillText(pt.char, pt.x, pt.y);
+    }
+
+    // Hover / Touch Sparkle Trail
+    for (let i = state.trailSparks.length - 1; i >= 0; i--) {
+      const sp = state.trailSparks[i];
+      sp.life += dt;
+      if (sp.life >= sp.maxLife) {
+        state.trailSparks.splice(i, 1);
+        continue;
+      }
+      const p = sp.life / sp.maxLife;
+      sp.x += sp.vx * (dt * 0.001);
+      sp.y += sp.vy * (dt * 0.001);
+      const alpha = ((1 - p) * (1 - p) * 0.92).toFixed(3);
+      ctx.fillStyle = sp.isHeart
+        ? `rgba(255, 92, 138, ${alpha})`
+        : `rgba(255, 214, 153, ${alpha})`;
+      ctx.fillText(sp.char, sp.x, sp.y);
+    }
   }
 
   function renderFrame(now) {
@@ -434,41 +580,42 @@
     const timerDt = Math.min(200, rawDt);
     state.lastFrameTime = now;
 
-    // 4-second auto-transition timer
-    if (state.slides.length > 1) {
-      if (state.isTransitioning) {
-        state.transitionElapsedMs += timerDt;
-        if (state.transitionElapsedMs >= state.transitionDurationMs) {
-          state.isTransitioning = false;
-          state.transitionElapsedMs = 0;
-        }
-      }
-      state.slideElapsedMs += timerDt;
-      if (state.slideElapsedMs >= state.intervalMs) {
-        nextSlide();
-      }
+    advanceSlideshowPhase(timerDt);
+
+    // Smooth pointer aura energy
+    if (state.pointerActive) {
+      state.pointerEnergy = Math.min(1, state.pointerEnergy + dt * 0.01);
+    } else {
+      state.pointerEnergy = Math.max(0, state.pointerEnergy - dt * 0.0028);
     }
 
     const blinkAmount = updateBlink(now, dt);
     state.pulses = state.pulses.filter((p) => now - p.startTime < 1200);
 
-    // Clear pure black background
+    // Clear pure black canvas
     ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, state.vw, state.vh);
 
-    if (state.slides.length === 0) return;
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'center';
+    ctx.font = state.fontSpec;
+
+    const tSec = now * 0.001;
+    const isNoteMode = state.phase === 'note';
+    renderParticles(now, dt, tSec, isNoteMode ? 1 : 0);
+
+    if (state.slides.length === 0 || isNoteMode) return;
 
     const currSlide = state.slides[state.currentIndex];
     const currBuf = ensureSlideBuffer(currSlide);
     if (!currBuf) return;
 
-    const prevSlideObj = state.isTransitioning ? state.slides[state.previousIndex] : null;
+    const isSwipeMorph = state.phase === 'swipeMorph';
+    const prevSlideObj = isSwipeMorph ? state.slides[state.previousIndex] : null;
     const prevBuf = prevSlideObj ? ensureSlideBuffer(prevSlideObj) : null;
 
-    const tSec = now * 0.001;
-
-    // Target gaze & subtle 3D parallax (cursor/touch or gentle idle gaze)
+    // Gaze & 3D parallax
     let targetGazeX, targetGazeY;
     if (state.pointerHasMoved) {
       targetGazeX = clamp((state.pointerX / state.vw - 0.5) * 2, -1, 1);
@@ -485,22 +632,28 @@
     state.smoothTiltY += (targetGazeY * 2.2 - state.smoothTiltY) * lerp;
     state.swipeOffsetX += (state.swipeTargetX - state.swipeOffsetX) * Math.min(1, dt * 0.02);
 
-    // Gentle living breathing vertical motion
     const breathY = Math.sin(tSec * 1.45) * 1.15;
 
-    ctx.textBaseline = 'middle';
-    ctx.textAlign = 'center';
-    ctx.font = state.fontSpec;
-
     const { cols, rows, cellW, cellH, originX, originY } = state;
-    const transT = state.isTransitioning
-      ? clamp(state.transitionElapsedMs / state.transitionDurationMs, 0, 1)
-      : 1;
-
     const rampLen = ASCII_RAMP.length;
     const scrambleLen = SCRAMBLE_CHARS.length;
 
-    const eyesGrid = !state.isTransitioning ? getFaceEyesGrid(currSlide, currBuf) : null;
+    const pointerRadius = state.vw < 560 ? 82 : 118;
+    const pointerRadiusSq = pointerRadius * pointerRadius;
+
+    let fadeOutT = 0;
+    let fadeInT = 1;
+    let swipeT = 1;
+
+    if (state.phase === 'fadeOut') {
+      fadeOutT = clamp(state.phaseElapsedMs / state.fadeOutDurationMs, 0, 1);
+    } else if (state.phase === 'fadeIn') {
+      fadeInT = clamp(state.phaseElapsedMs / state.fadeInDurationMs, 0, 1);
+    } else if (isSwipeMorph) {
+      swipeT = clamp(state.phaseElapsedMs / state.swipeMorphDurationMs, 0, 1);
+    }
+
+    const eyesGrid = state.phase === 'photo' ? getFaceEyesGrid(currSlide, currBuf) : null;
     const gazeShiftCol = Math.round(state.smoothGazeX * 1.6);
     const gazeShiftRow = Math.round(state.smoothGazeY * 0.9);
 
@@ -511,9 +664,8 @@
       for (let col = 0; col < cols; col++) {
         let sampleCol = col;
         let sampleRow = row;
-        let eyelidOverride = 0; // 0 = open, 1 = eyelid skin, 2 = closed lash line
+        let eyelidOverride = 0;
 
-        // Apply blinking + eye-tracking on detected eyes
         if (eyesGrid) {
           for (let e = 0; e < eyesGrid.length; e++) {
             const eye = eyesGrid[e];
@@ -528,11 +680,10 @@
                 const lidY = topEdge + (bottomEdge - topEdge) * blinkAmount;
                 if (row < lidY - 0.55) {
                   eyelidOverride = 1;
-                } else if (Math.abs(row - lidY) <= 0.65) {
+                } else if (Math.abs(row - lidY) <= 0.7) {
                   eyelidOverride = 2;
                 }
               } else {
-                // Eye tracking: shift pupil/iris sample smoothly toward gaze
                 sampleCol = clamp(col - gazeShiftCol, 0, cols - 1);
                 sampleRow = clamp(row - gazeShiftRow, 0, rows - 1);
               }
@@ -543,18 +694,34 @@
 
         const idx = row * cols + col;
         const sIdx = sampleRow * cols + sampleCol;
-        const baseX = originX + (col + 0.5) * cellW + state.smoothTiltX + state.swipeOffsetX;
+        let drawX = originX + (col + 0.5) * cellW + state.smoothTiltX + state.swipeOffsetX;
+        let drawY = baseY;
 
         let lum = currBuf.lum[sIdx];
         let r = currBuf.r[sIdx];
         let g = currBuf.g[sIdx];
         let b = currBuf.b[sIdx];
         let scrambleBoost = 0;
+        let visibility = 1;
 
-        if (state.isTransitioning && prevBuf) {
+        if (state.phase === 'fadeOut') {
+          const wavePos = (col / cols) * 0.5 + normRow * 0.5;
+          const localOut = smoothstep(wavePos * 0.45, wavePos * 0.45 + 0.55, fadeOutT);
+          visibility = 1 - localOut;
+          if (localOut > 0.08 && localOut < 0.92) {
+            scrambleBoost = Math.sin(localOut * Math.PI);
+          }
+        } else if (state.phase === 'fadeIn') {
+          const wavePos = (col / cols) * 0.5 + normRow * 0.5;
+          const localIn = smoothstep(wavePos * 0.45, wavePos * 0.45 + 0.55, fadeInT);
+          visibility = localIn;
+          if (localIn > 0.08 && localIn < 0.92) {
+            scrambleBoost = Math.sin(localIn * Math.PI);
+          }
+        } else if (isSwipeMorph && prevBuf) {
           const dirCol = state.transitionDir >= 0 ? col / cols : 1 - col / cols;
           const wavePos = dirCol * 0.6 + normRow * 0.4;
-          const localP = smoothstep(wavePos * 0.52, wavePos * 0.52 + 0.48, transT);
+          const localP = smoothstep(wavePos * 0.52, wavePos * 0.52 + 0.48, swipeT);
           const invP = 1 - localP;
 
           lum = prevBuf.lum[idx] * invP + currBuf.lum[idx] * localP;
@@ -567,33 +734,63 @@
           }
         }
 
-        if (lum < 0.032 && scrambleBoost < 0.15 && eyelidOverride === 0) {
-          continue;
-        }
+        if (visibility <= 0.02) continue;
+        if (lum < 0.032 && scrambleBoost < 0.15 && eyelidOverride === 0) continue;
 
-        // Gentle living wave shimmer across the portrait
+        lum *= visibility;
+        r *= visibility;
+        g *= visibility;
+        b *= visibility;
+
         const shimmer = Math.sin(col * 0.14 + row * 0.09 - tSec * 1.9) * 0.04;
         let displayLum = clamp(lum + shimmer + scrambleBoost * 0.14, 0, 1);
 
-        // Tap pulse highlight
+        let forceHeart = false;
+
+        // Beautiful mouse hover / touch ripple animation
+        if (state.pointerEnergy > 0.02) {
+          const dx = drawX - state.pointerX;
+          const dy = drawY - state.pointerY;
+          const distSq = dx * dx + dy * dy;
+          if (distSq < pointerRadiusSq && distSq > 1) {
+            const dist = Math.sqrt(distSq);
+            const falloff = (1 - dist / pointerRadius) * state.pointerEnergy;
+            displayLum = clamp(displayLum + falloff * 0.28, 0, 1);
+            const push = falloff * 2.8;
+            drawX += (dx / dist) * push;
+            drawY += (dy / dist) * push;
+            r = Math.min(255, r + falloff * 75);
+            g = Math.min(255, g + falloff * 28);
+            b = Math.min(255, b + falloff * 52);
+            if (falloff > 0.5 && ((col + row) % 9 === 0)) {
+              forceHeart = true;
+            }
+          }
+        }
+
+        // Tap / click expanding ripple wave
         for (let p = 0; p < state.pulses.length; p++) {
           const pulse = state.pulses[p];
           const age = (now - pulse.startTime) / 1200;
           const ringR = age * pulse.maxRadius;
-          const dist = Math.hypot(baseX - pulse.x, baseY - pulse.y);
+          const dist = Math.hypot(drawX - pulse.x, drawY - pulse.y);
           const diff = Math.abs(dist - ringR);
           if (diff < 32) {
             const waveForce = (1 - diff / 32) * (1 - age);
-            displayLum = clamp(displayLum + waveForce * 0.38, 0, 1);
-            r = Math.min(255, r + waveForce * 70);
-            g = Math.min(255, g + waveForce * 35);
-            b = Math.min(255, b + waveForce * 55);
+            displayLum = clamp(displayLum + waveForce * 0.42, 0, 1);
+            r = Math.min(255, r + waveForce * 95);
+            g = Math.min(255, g + waveForce * 38);
+            b = Math.min(255, b + waveForce * 68);
+            if (waveForce > 0.38 && ((col + row) % 7 === 0)) {
+              forceHeart = true;
+            }
           }
         }
 
         let char;
-        if (eyelidOverride === 1) {
-          // Closed upper eyelid skin tone sampled from just above the brow/cheek
+        if (forceHeart) {
+          char = '♡';
+        } else if (eyelidOverride === 1) {
           const skinRow = clamp(row - 3, 0, rows - 1);
           const skinIdx = skinRow * cols + col;
           r = Math.max(r, currBuf.r[skinIdx]);
@@ -623,7 +820,7 @@
         const fb = Math.min(255, (b * boost) | 0);
 
         ctx.fillStyle = `rgb(${fr},${fg},${fb})`;
-        ctx.fillText(char, baseX, baseY);
+        ctx.fillText(char, drawX, drawY);
       }
     }
   }
@@ -663,8 +860,9 @@
     state.slides = [];
     state.currentIndex = 0;
     state.previousIndex = 0;
-    state.slideElapsedMs = 0;
-    state.isTransitioning = false;
+    state.phase = 'photo';
+    state.phaseElapsedMs = 0;
+    hideLoveNote();
 
     if (entries.length === 0) return 0;
 
@@ -715,6 +913,9 @@
 
     if (Number.isFinite(manifest.intervalMs) && manifest.intervalMs >= 1000) {
       state.intervalMs = manifest.intervalMs;
+    }
+    if (Array.isArray(manifest.loveNotes) && manifest.loveNotes.length > 0) {
+      state.loveNotes = manifest.loveNotes;
     }
 
     const entries = Array.isArray(manifest.images) ? manifest.images : [];
@@ -779,7 +980,7 @@
         try {
           canvas.setPointerCapture(e.pointerId);
         } catch {
-          // Ignore if pointer capture is unsupported
+          // Ignore if unsupported
         }
       }
     });
@@ -789,6 +990,12 @@
       state.pointerY = e.clientY;
       state.pointerHasMoved = true;
       state.pointerActive = true;
+
+      if (Math.hypot(e.clientX - state.lastTrailX, e.clientY - state.lastTrailY) > 18) {
+        state.lastTrailX = e.clientX;
+        state.lastTrailY = e.clientY;
+        spawnTrailSpark(e.clientX, e.clientY, false);
+      }
 
       if (swipeActive && e.pointerId === swipePointerId) {
         const dx = e.clientX - swipeStartX;
@@ -826,7 +1033,6 @@
       state.pointerActive = false;
     });
 
-    // Trackpad horizontal swipe support
     canvas.addEventListener(
       'wheel',
       (e) => {
