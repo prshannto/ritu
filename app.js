@@ -43,12 +43,15 @@
     slideElapsedMs: 0,
     transitionElapsedMs: 0,
     isTransitioning: false,
+    transitionDir: 1,
 
-    // Pointer / Gaze / Parallax
+    // Pointer / Gaze / Parallax / Swipe
     pointerX: 0,
     pointerY: 0,
     pointerHasMoved: false,
     pointerActive: false,
+    swipeOffsetX: 0,
+    swipeTargetX: 0,
     smoothGazeX: 0,
     smoothGazeY: 0,
     smoothTiltX: 0,
@@ -96,21 +99,21 @@
     canvas.style.width = `${state.vw}px`;
     canvas.style.height = `${state.vh}px`;
 
-    // Larger, bold dot-matrix pixels matching the reel aesthetic
+    // Crisp, small dot-matrix pixels for high facial detail
     const portraitAreaW = Math.min(state.vw * 0.94, state.vh * 0.92);
-    const targetPortraitCols = state.vw < 480 ? 48 : state.vw < 900 ? 60 : 68;
+    const targetPortraitCols = state.vw < 480 ? 86 : state.vw < 900 ? 106 : 122;
 
-    state.cellW = clamp(portraitAreaW / targetPortraitCols, 6.8, 12.5);
+    state.cellW = clamp(portraitAreaW / targetPortraitCols, 3.8, 6.6);
     state.cellH = state.cellW * 1.24;
 
-    state.cols = Math.max(24, Math.floor(state.vw / state.cellW));
-    state.rows = Math.max(24, Math.floor(state.vh / state.cellH));
+    state.cols = Math.max(32, Math.floor(state.vw / state.cellW));
+    state.rows = Math.max(32, Math.floor(state.vh / state.cellH));
 
     state.originX = (state.vw - state.cols * state.cellW) * 0.5;
     state.originY = (state.vh - state.rows * state.cellH) * 0.5;
 
-    const fontSize = (state.cellH * 0.98).toFixed(2);
-    state.fontSpec = `700 ${fontSize}px "JetBrains Mono", "Fira Code", "SF Mono", Consolas, monospace`;
+    const fontSize = (state.cellH * 0.94).toFixed(2);
+    state.fontSpec = `600 ${fontSize}px "JetBrains Mono", "Fira Code", "SF Mono", Consolas, monospace`;
 
     sampleCanvas.width = state.cols;
     sampleCanvas.height = state.rows;
@@ -381,24 +384,25 @@
     noticeModal.classList.remove('hidden');
   }
 
-  function goToSlide(targetIndex) {
+  function goToSlide(targetIndex, dir = 1) {
     if (state.slides.length <= 1) return;
     const nextIdx = (targetIndex + state.slides.length) % state.slides.length;
     if (nextIdx === state.currentIndex) return;
 
     state.previousIndex = state.currentIndex;
     state.currentIndex = nextIdx;
+    state.transitionDir = dir >= 0 ? 1 : -1;
     state.isTransitioning = true;
     state.transitionElapsedMs = 0;
     state.slideElapsedMs = 0;
   }
 
   function nextSlide() {
-    goToSlide(state.currentIndex + 1);
+    goToSlide(state.currentIndex + 1, 1);
   }
 
   function prevSlide() {
-    goToSlide(state.currentIndex - 1);
+    goToSlide(state.currentIndex - 1, -1);
   }
 
   function spawnPulse(x, y) {
@@ -479,6 +483,7 @@
     state.smoothGazeY += (targetGazeY - state.smoothGazeY) * lerp;
     state.smoothTiltX += (targetGazeX * 3.2 - state.smoothTiltX) * lerp;
     state.smoothTiltY += (targetGazeY * 2.2 - state.smoothTiltY) * lerp;
+    state.swipeOffsetX += (state.swipeTargetX - state.swipeOffsetX) * Math.min(1, dt * 0.02);
 
     // Gentle living breathing vertical motion
     const breathY = Math.sin(tSec * 1.45) * 1.15;
@@ -496,8 +501,8 @@
     const scrambleLen = SCRAMBLE_CHARS.length;
 
     const eyesGrid = !state.isTransitioning ? getFaceEyesGrid(currSlide, currBuf) : null;
-    const gazeShiftCol = Math.round(state.smoothGazeX * 1.0);
-    const gazeShiftRow = Math.round(state.smoothGazeY * 0.6);
+    const gazeShiftCol = Math.round(state.smoothGazeX * 1.6);
+    const gazeShiftRow = Math.round(state.smoothGazeY * 0.9);
 
     for (let row = 0; row < rows; row++) {
       const baseY = originY + (row + 0.5) * cellH + breathY + state.smoothTiltY;
@@ -538,7 +543,7 @@
 
         const idx = row * cols + col;
         const sIdx = sampleRow * cols + sampleCol;
-        const baseX = originX + (col + 0.5) * cellW + state.smoothTiltX;
+        const baseX = originX + (col + 0.5) * cellW + state.smoothTiltX + state.swipeOffsetX;
 
         let lum = currBuf.lum[sIdx];
         let r = currBuf.r[sIdx];
@@ -547,7 +552,8 @@
         let scrambleBoost = 0;
 
         if (state.isTransitioning && prevBuf) {
-          const wavePos = (col / cols) * 0.55 + normRow * 0.45;
+          const dirCol = state.transitionDir >= 0 ? col / cols : 1 - col / cols;
+          const wavePos = dirCol * 0.6 + normRow * 0.4;
           const localP = smoothstep(wavePos * 0.52, wavePos * 0.52 + 0.48, transT);
           const invP = 1 - localP;
 
@@ -753,67 +759,84 @@
       }
     });
 
-    let touchStartX = null;
-    let touchStartY = null;
-
-    canvas.addEventListener('pointermove', (e) => {
-      state.pointerX = e.clientX;
-      state.pointerY = e.clientY;
-      state.pointerHasMoved = true;
-      state.pointerActive = true;
-    });
-
-    canvas.addEventListener('pointerleave', () => {
-      state.pointerActive = false;
-    });
+    let swipePointerId = null;
+    let swipeStartX = 0;
+    let swipeStartY = 0;
+    let swipeActive = false;
+    let lastWheelSwipeAt = 0;
 
     canvas.addEventListener('pointerdown', (e) => {
       state.pointerX = e.clientX;
       state.pointerY = e.clientY;
       state.pointerHasMoved = true;
       state.pointerActive = true;
-      spawnPulse(e.clientX, e.clientY);
+
+      if (swipePointerId === null && (e.pointerType !== 'mouse' || e.button === 0)) {
+        swipePointerId = e.pointerId;
+        swipeStartX = e.clientX;
+        swipeStartY = e.clientY;
+        swipeActive = true;
+        try {
+          canvas.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore if pointer capture is unsupported
+        }
+      }
     });
 
-    canvas.addEventListener(
-      'touchstart',
-      (e) => {
-        if (e.touches.length === 1) {
-          touchStartX = e.touches[0].clientX;
-          touchStartY = e.touches[0].clientY;
-          state.pointerX = touchStartX;
-          state.pointerY = touchStartY;
-          state.pointerHasMoved = true;
-        }
-      },
-      { passive: true }
-    );
+    canvas.addEventListener('pointermove', (e) => {
+      state.pointerX = e.clientX;
+      state.pointerY = e.clientY;
+      state.pointerHasMoved = true;
+      state.pointerActive = true;
 
-    canvas.addEventListener(
-      'touchmove',
-      (e) => {
-        if (e.touches.length === 1) {
-          state.pointerX = e.touches[0].clientX;
-          state.pointerY = e.touches[0].clientY;
-          state.pointerHasMoved = true;
-        }
-      },
-      { passive: true }
-    );
+      if (swipeActive && e.pointerId === swipePointerId) {
+        const dx = e.clientX - swipeStartX;
+        state.swipeTargetX = clamp(dx * 0.16, -34, 34);
+      }
+    });
 
+    function finishPointerSwipe(e) {
+      if (!swipeActive || e.pointerId !== swipePointerId) return;
+      const dx = e.clientX - swipeStartX;
+      const dy = e.clientY - swipeStartY;
+
+      swipeActive = false;
+      swipePointerId = null;
+      state.swipeTargetX = 0;
+
+      if (Math.abs(dx) >= 36 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+        if (dx < 0) nextSlide();
+        else prevSlide();
+      } else if (Math.hypot(dx, dy) < 12) {
+        spawnPulse(e.clientX, e.clientY);
+      }
+    }
+
+    canvas.addEventListener('pointerup', finishPointerSwipe);
+    canvas.addEventListener('pointercancel', (e) => {
+      if (e.pointerId === swipePointerId) {
+        swipeActive = false;
+        swipePointerId = null;
+        state.swipeTargetX = 0;
+      }
+    });
+
+    canvas.addEventListener('pointerleave', () => {
+      state.pointerActive = false;
+    });
+
+    // Trackpad horizontal swipe support
     canvas.addEventListener(
-      'touchend',
+      'wheel',
       (e) => {
-        if (touchStartX !== null && e.changedTouches.length === 1) {
-          const dx = e.changedTouches[0].clientX - touchStartX;
-          const dy = e.changedTouches[0].clientY - touchStartY;
-          if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.4) {
-            if (dx < 0) nextSlide();
-            else prevSlide();
-          }
+        const now = performance.now();
+        if (now - lastWheelSwipeAt < 480) return;
+        if (Math.abs(e.deltaX) > 28 && Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.3) {
+          lastWheelSwipeAt = now;
+          if (e.deltaX > 0) nextSlide();
+          else prevSlide();
         }
-        touchStartX = null;
-        touchStartY = null;
       },
       { passive: true }
     );
