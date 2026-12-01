@@ -10,3 +10,4 @@ export const LOVE_NOTES = [
   'You are the most gorgeous woman I ever saw — seeing you glitters my eyes like something divine',
   "Nothing can measure my love for you… I love you that much, I can't live without you, baby you are my life",
 ];
+
