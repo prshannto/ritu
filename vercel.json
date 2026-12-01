@@ -9,6 +9,10 @@
   },
   "rewrites": [
     {
+      "source": "/api/auth/(.*)",
+      "destination": "/api/auth?authPath=$1"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/api/serve?path=$1"
     }

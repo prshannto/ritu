@@ -8,10 +8,10 @@ import {
   isAuthConfigured,
   isHttpsUrl,
   renderAccessDeniedResponse,
-  startGoogleAuth,
   sendWebResponse,
+  startGoogleAuth,
   toWebRequest,
-} from '../../lib/auth.js';
+} from '../lib/auth.js';
 
 const INTERACTION_ERRORS = new Set([
   'interaction_required',
@@ -20,12 +20,32 @@ const INTERACTION_ERRORS = new Set([
   'account_selection_required',
 ]);
 
-export async function handleAuthRequest(webReq) {
+function normalizeAuthRequest(webReq) {
+  const url = new URL(webReq.url);
+  if (!url.searchParams.has('authPath')) {
+    return { req: webReq, url };
+  }
+
+  const rawSubPath = (url.searchParams.get('authPath') || '').replace(/^\/+/, '');
+  url.searchParams.delete('authPath');
+  url.pathname = rawSubPath ? `/api/auth/${rawSubPath}` : '/api/auth';
+
+  const cleanedReq = new Request(url.toString(), {
+    method: webReq.method,
+    headers: webReq.headers,
+    body: webReq.method !== 'GET' && webReq.method !== 'HEAD' ? webReq.body : undefined,
+    duplex: webReq.method !== 'GET' && webReq.method !== 'HEAD' ? 'half' : undefined,
+  });
+
+  return { req: cleanedReq, url };
+}
+
+export async function handleAuthRequest(rawReq) {
   if (!isAuthConfigured()) {
     return renderAccessDeniedResponse(503);
   }
 
-  const url = new URL(webReq.url);
+  const { req: webReq, url } = normalizeAuthRequest(rawReq);
   const isHttps = isHttpsUrl(webReq.url);
   const clearFallbackCookie = buildCookieHeader(FALLBACK_COOKIE_NAME, '', {
     maxAge: 0,
@@ -93,4 +113,3 @@ export default async function handler(nodeReq, nodeRes) {
   const webRes = await handleAuthRequest(webReq);
   await sendWebResponse(nodeRes, webRes);
 }
-

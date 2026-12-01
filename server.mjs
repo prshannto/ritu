@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { handleAuthRequest } from './api/auth/[...auth].js';
+import { handleAuthRequest } from './api/auth.js';
 import { handleServeRequest } from './api/serve.js';
 import { sendWebResponse, toWebRequest } from './lib/auth.js';
 
